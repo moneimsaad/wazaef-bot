@@ -1,0 +1,411 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from aiogram.exceptions import (
+    TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramUnauthorizedError,
+)
+
+from jobsbot.import_old import import_state
+from jobsbot.ingest import ingest_channel_post
+from jobsbot.polling import Poller
+from jobsbot.sender import Sender
+from jobsbot.web import WebReader
+from tests.conftest import ADMIN, ANGULAR, CIVIL, FRONTEND, PROGRAMMING
+from tests.conftest import REACT as R
+
+REACT = "مطلوب React Developer {}\nhr@acme.com"
+
+
+@pytest.fixture
+def sender(bot, db, taxonomy):
+    return Sender(bot, db, taxonomy, rate=30)
+
+
+@pytest.fixture
+def feed(bot, dp):
+    async def go(*updates):
+        for u in updates:
+            await dp.feed_update(bot, u)
+    return go
+
+
+@pytest.fixture
+def post(db, settings, taxonomy, make):
+    async def go(text, **kw):
+        await ingest_channel_post(make.post(text, **kw).channel_post, db, settings, taxonomy)
+    return go
+
+
+async def drain(db, sender):
+    """Send everything pending, skipping the waits between messages."""
+    for _ in range(300):
+        await db.pool.execute("UPDATE users SET next_send_at = now()")
+        await db.pool.execute("UPDATE deliveries SET next_attempt_at = now() WHERE status = 'pending'")
+        sender.limiter.next_at = 0
+        if not await sender.step():
+            return
+    raise AssertionError("queue never drained")
+
+
+async def subscribe(feed, make, user, *topics):
+    await feed(make.text(user, "/start"), *(make.press(user, f"t:{t}") for t in topics))
+
+
+def jobs(tg, user):
+    return [t for t in tg.sent(user) if "hr@" in t or "010" in t]
+
+
+async def statuses(db):
+    return [r["status"] for r in await db.pool.fetch("SELECT status FROM deliveries ORDER BY job_id, user_id")]
+
+
+# ---- selections ----
+
+async def test_choosing_react_does_not_bring_angular(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await subscribe(feed, make, 2, ANGULAR)
+    await post(REACT.format(1))
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 1 and jobs(tg, 2) == []
+
+
+async def test_whole_domain_minus_one_then_cleared(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1)
+    await feed(make.press(1, f"w:{PROGRAMMING}"))
+    assert await db.topics(1) == {PROGRAMMING}
+    await feed(make.press(1, f"t:{R}"))
+    topics = await db.topics(1)
+    assert ANGULAR in topics and R not in topics and FRONTEND not in topics and "f9.s2" in topics
+    await post(REACT.format(1))
+    await post("مطلوب Angular Developer\nhr@acme.com")
+    await drain(db, sender)
+    assert ["Angular" in t for t in jobs(tg, 1)] == [True]
+    await feed(make.press(1, f"w:{PROGRAMMING}"), make.press(1, f"w:{PROGRAMMING}"))
+    assert await db.topics(1) == set()
+    await post(REACT.format(2))
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 1
+
+
+async def test_levels(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await subscribe(feed, make, 2, FRONTEND)
+    await feed(make.text(3, "/start"), make.press(3, f"w:{PROGRAMMING}"))
+    await post("مطلوب Frontend Developer\nhr@acme.com")  # no framework named
+    await post("مطلوب مبرمج\nhr@acme.com")  # domain only
+    await drain(db, sender)
+    assert [len(jobs(tg, u)) for u in (1, 2, 3)] == [1, 1, 2]
+
+
+async def test_domain_only_job_follows_the_general_setting(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, CIVIL)
+    await subscribe(feed, make, 2, CIVIL)
+    await feed(make.press(1, "general"))
+    await post("مطلوب مهندسين\nhr@acme.com")
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 1 and jobs(tg, 2) == []
+
+
+# ---- stop ----
+
+async def test_stop_cancels_the_queue_for_good(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    for i in range(30):
+        await post(REACT.format(i))
+    await feed(make.text(1, "/stop"))
+    await drain(db, sender)
+    await feed(make.text(1, "/start"))
+    await drain(db, sender)
+    assert jobs(tg, 1) == []
+    await feed(make.press(1, "latest"))
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 5
+
+
+async def test_delete_me_removes_everything(feed, make, post, db):
+    await subscribe(feed, make, 1, R)
+    await post(REACT.format(1))
+    await feed(make.press(1, "delete"))
+    for table in ("users", "user_topics", "deliveries"):
+        assert await db.pool.fetchval(f"SELECT count(*) FROM {table}") == 0
+
+
+# ---- sending ----
+
+async def test_429_and_network_errors_lose_nothing(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await post(REACT.format(1))
+    tg.errors = [
+        lambda m: TelegramRetryAfter(m, "slow down", 7),
+        *[lambda m: TelegramNetworkError(m, "down")] * 12,
+    ]
+    sender.limiter.next_at = 0
+    await sender.step()
+    import time
+    assert sender.limiter.next_at - time.monotonic() > 7
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 1 and await statuses(db) == ["sent"]
+
+
+async def test_blocked_user_leaves_the_queue(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await subscribe(feed, make, 2, R)
+    await post(REACT.format(1))
+    await post(REACT.format(2))
+    tg.errors = [lambda m: TelegramForbiddenError(m, "bot was blocked by the user")]
+    await drain(db, sender)
+    blocked = await db.pool.fetchval("SELECT id FROM users WHERE state = 'blocked'")
+    assert jobs(tg, blocked) == [] and len(jobs(tg, 3 - blocked)) == 2
+
+
+async def test_one_bad_message_does_not_stop_others(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await post(REACT.format(1))
+    await post(REACT.format(2))
+    tg.errors = [lambda m: TelegramBadRequest(m, "message is too weird")]
+    await drain(db, sender)
+    assert await statuses(db) == ["failed", "sent"]
+
+
+async def test_revoked_token_stops_the_bot(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await post(REACT.format(1))
+    tg.errors = [lambda m: TelegramUnauthorizedError(m, "Unauthorized")]
+    with pytest.raises(TelegramUnauthorizedError):
+        await asyncio.wait_for(sender.run(), 5)
+    assert await statuses(db) == ["pending"]
+
+
+async def test_crash_mid_send_is_recovered(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await post(REACT.format(1))
+    await db.claim()
+    await drain(db, sender)
+    assert jobs(tg, 1) == []
+    await db.pool.execute("UPDATE deliveries SET lease_until = now() - interval '1 second'")
+    await db.housekeeping(3)
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 1
+
+
+async def test_concurrent_workers_send_each_job_once(feed, make, post, db, bot, taxonomy, tg):
+    for user in range(1, 21):
+        await subscribe(feed, make, user, R)
+    await post(REACT.format(1))
+    fast = Sender(bot, db, taxonomy, rate=1000, idle=0.05)
+    workers = [asyncio.create_task(fast.run()) for _ in range(8)]
+    for _ in range(100):
+        if set(await statuses(db)) == {"sent"}:
+            break
+        await asyncio.sleep(0.05)
+    fast.stopping = True
+    await asyncio.gather(*workers)
+    assert [len(jobs(tg, u)) for u in range(1, 21)] == [1] * 20
+
+
+async def test_same_user_is_paced(feed, make, post, db, sender):
+    await subscribe(feed, make, 1, R)
+    await post(REACT.format(1))
+    await post(REACT.format(2))
+    assert await db.claim() is not None
+    assert await db.claim() is None
+
+
+async def test_old_jobs_expire(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await post(REACT.format(1))
+    await db.pool.execute("UPDATE jobs SET published_at = now() - interval '4 days'")
+    await db.housekeeping(3)
+    assert await statuses(db) == ["expired"]
+
+
+# ---- ingestion ----
+
+async def test_duplicates_and_repeats(feed, make, post, db, settings, taxonomy, sender, tg):
+    await subscribe(feed, make, 1, R)
+    update = make.post(REACT.format(1))
+    for _ in range(2):
+        await ingest_channel_post(update.channel_post, db, settings, taxonomy)
+    await asyncio.gather(*(post("🔥 " + REACT.format(1)) for _ in range(4)))
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 1
+    assert await db.pool.fetchval("SELECT count(*) FROM jobs WHERE status = 'duplicate'") == 4
+
+
+async def test_caption_username_source_and_hidden_link(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await post("مطلوب React Developer قدم هنا", field="caption", chat_id=-5, username="Jobs_EG",
+               caption_entities=[{"type": "text_link", "offset": 22, "length": 7, "url": "https://x.com/apply"}])
+    await post(REACT.format("other channel"), chat_id=-6)
+    await drain(db, sender)
+    [text] = [t for t in tg.sent(1) if "React Developer" in t]
+    assert "https://x.com/apply" in text and "t.me/Jobs_EG/" in text
+
+
+async def test_poller_keeps_posts_while_the_database_is_down(bot, dp, tg, make):
+    tg.updates = [make.post(REACT.format(i)) for i in range(30)]
+    stored, broken = [], True
+
+    async def on_post(message):
+        if broken and len(stored) == 3:
+            raise OSError("database down")
+        stored.append(message.message_id)
+
+    poller = Poller(bot, dp, on_post, retry=0)
+    with pytest.raises(OSError):
+        await poller.step()
+    assert poller.offset is None
+    broken = False
+    await poller.step()
+    assert set(stored) == {u.channel_post.message_id for u in tg.updates}
+    assert poller.offset == tg.updates[-1].update_id + 1
+
+
+async def test_poller_survives_a_failing_handler(bot, dp, tg, make, db):
+    tg.updates = [make.press(1, "r:bad"), make.text(2, "/start"), make.press(ADMIN, "r:ok:notanumber"), make.text(ADMIN, "/start")]
+    await Poller(bot, dp, None).step()
+    assert tg.sent(2) and tg.sent(ADMIN)
+
+
+# ---- admin ----
+
+async def test_review_flow(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await post("شغل كويس جدا\nhr@acme.com")
+    await feed(make.text(ADMIN, "/review"))
+    job_id = await db.pool.fetchval("SELECT id FROM jobs")
+    assert "مراجعة" in tg.last_view().text
+    await feed(make.press(ADMIN, f"r:cat:{job_id}"), make.press(ADMIN, f"r:dom:{job_id}:{PROGRAMMING}"))
+    await feed(make.press(ADMIN, f"r:set:{job_id}:{R}"))
+    await feed(make.press(ADMIN, f"r:no:{job_id}"))
+    assert "خلاص" in tg.alerts()[-1]
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 1
+
+
+async def test_job_without_contact_waits_for_review(feed, make, post, db):
+    await subscribe(feed, make, 1, R)
+    await post("مطلوب React Developer")
+    assert await db.review_count() == 1 and await statuses(db) == []
+    await feed(make.press(ADMIN, "r:ok:1"))
+    assert await statuses(db) == ["pending"]
+
+
+async def test_admin_commands_are_closed_to_users(feed, make, post, db, tg):
+    await post("شغل كويس جدا\nhr@acme.com")
+    await feed(make.press(5, "r:ok:1"), make.text(5, "/stats"), make.text(5, "/post " + REACT))
+    assert await db.review_count() == 1
+    assert await db.pool.fetchval("SELECT count(*) FROM jobs") == 1
+    assert not any("الطابور" in t for t in tg.sent(5))
+
+
+async def test_admin_post_and_stats(feed, make, db, tg):
+    await feed(make.text(ADMIN, "/post " + REACT.format(1)), make.text(ADMIN, "/stats"))
+    assert "اتنشر" in tg.sent(ADMIN)[0] and "1 وظيفة" in tg.sent(ADMIN)[1]
+
+
+async def test_every_menu_opens(feed, make, taxonomy, tg):
+    await subscribe(feed, make, 1)
+    for data in ["home", "p:0", "p:4", "p:99", "p:x", "w:nope", "t:f9", "latest", "stop", "resume", "general", "junk", "d:nope", "t:nope"]:
+        await feed(make.press(1, data))
+    for d in taxonomy.domains:
+        await feed(make.press(1, f"d:{d.key}"))
+        assert d.short in tg.last_view().text or d.name in tg.last_view().text
+        for c in d.children:
+            if c.children:
+                await feed(make.press(1, f"d:{c.key}"))
+                assert c.name in tg.last_view().text
+    await feed(make.text(1, "/help"), make.text(1, "/topics"), make.text(1, "/latest"), make.text(1, "اهلا"))
+
+
+async def test_typing_a_profession(feed, make, tg, db):
+    await feed(make.text(1, "/start"), make.text(1, "فني تكييف"))
+    data = [b.callback_data for row in tg.last_view().reply_markup.inline_keyboard for b in row]
+    assert data[0].startswith("t:f53.")
+    await feed(make.press(1, data[0]))
+    assert await db.topics(1) == {data[0][2:]}
+    await feed(make.text(1, "زعبلة"))
+    assert "ملقتش" in tg.last_view().text
+
+
+async def test_ads_breaking_the_rules_wait_and_promos_are_dropped(feed, make, post, db):
+    await subscribe(feed, make, 1, R)
+    await post("مطلوب React Developer\nhr@acme.com\nرسوم التقديم 200 جنيه")
+    await post("عايز وظايف على مقاسك؟\nhttps://t.me/JopsEgyptBot")
+    assert await db.pool.fetch("SELECT review_reason FROM jobs") == [("rules",)]
+    await post("مطلوب React Developer بدون رسوم\nhr@acme.com")
+    assert await statuses(db) == ["pending"]
+
+
+async def test_same_ad_link_is_a_duplicate(post, db):
+    ad = "{}\n📞 01012345678\n🔗 لينك الإعلان: https://www.facebook.com/groups/1/posts/2\nنزل: {}"
+    await post(ad.format("مطلوب محاسب", "من ساعة"))
+    await post(ad.format("محاسب للتعيين", "من يوم"))
+    rows = await db.pool.fetch("SELECT status, body, contacts FROM jobs ORDER BY id")
+    assert [r["status"] for r in rows] == ["published", "duplicate"]
+    assert "نزل" not in rows[0]["body"] and rows[0]["contacts"] == ["01012345678"]
+
+
+# ---- moving from the old bot ----
+
+async def test_import_old_subscribers(db, taxonomy):
+    state = {"subscribers": {
+        "11": {"active": True, "subs": [{"field": "f9", "specs": ["f9s3", "f9s1c1"]}, {"field": "f59", "specs": []},
+                                        {"field": "custom", "label": "فني تكييف"}]},
+        "12": {"active": False, "subs": [{"field": "custom", "label": "زعبلة"}]},
+        "-5": {"active": True, "subs": []},
+    }}
+    report = await import_state(state, db, taxonomy)
+    assert await db.topics(11) == {"f9.s3", R, "f59", "f53.s3"}
+    assert (await db.user(12))["state"] == "stopped" and "NOT moved" in report[1] and "skipped" in report[2]
+    assert "already" in (await import_state(state, db, taxonomy))[0]
+
+
+# ---- public page ----
+
+def page(*posts):
+    return "".join(
+        f'''<div class="tgme_widget_message js-widget_message" data-post="Jobs_EG/{i}">
+        <div class="tgme_widget_message_text js-message_reply_text">quoted</div>
+        <div class="tgme_widget_message_text js-message_text" dir="auto">{text}<br/><div>x &amp; y</div>
+        <a href="https://x.com/{i}">hr@acme.com</a></div>
+        <time datetime="{(datetime.now(timezone.utc) - age).isoformat()}" class="time">1</time></div>'''
+        for i, text, age in posts)
+
+
+async def test_public_page_reader(feed, make, bot, db, settings, taxonomy, monkeypatch):
+    await subscribe(feed, make, 1, R)
+    reader = WebReader(bot, db, settings, taxonomy, None)
+    reader.pause = 0
+    hour, day = timedelta(hours=1), timedelta(days=1)
+    pages = {None: [(8, "React Developer 8", hour)], 8: [(7, "React Developer 7", 2 * day), (6, "كلام", 2 * day)],
+             6: [(5, "React Developer 5", 30 * day)]}
+    asked = []
+
+    async def fetch(session, name, before):
+        asked.append(before)
+        return page(*pages.get(before, []))
+    monkeypatch.setattr(reader, "fetch", fetch)
+
+    await reader.read("jobs_eg", -5)
+    assert asked == [None, 8, 6] and await db.cursor(-5) == 8
+    assert await statuses(db) == []  # the first read only fills /latest
+    rows = await db.pool.fetch("SELECT source_message_id, status, body FROM jobs ORDER BY 1")
+    assert [(r[0], r[1]) for r in rows] == [(6, "archived"), (7, "published"), (8, "published")]
+    assert "x & y" in rows[1]["body"] and "quoted" not in rows[1]["body"]
+
+    # Post 10 also arrived as a live update; 9 was published by the bot itself, so it did not.
+    live = make.post("React Developer 10 hr@acme.com", chat_id=-5, username="Jobs_EG").channel_post
+    await ingest_channel_post(live.model_copy(update={"message_id": 10}), db, settings, taxonomy)
+    pages[None] = [(9, "React Developer 9", hour), (10, "React Developer 10", hour)]
+    pages[9] = [(8, "React Developer 8", hour)]
+    await reader.read("jobs_eg", -5)
+    await reader.read("jobs_eg", -5)
+    assert await db.pool.fetchval("SELECT count(*) FROM deliveries") == 2 and await db.cursor(-5) == 10
+
+    pages[None] = [(11, "React Developer 11", hour)]
+    monkeypatch.setattr(db, "add_job", None)
+    with pytest.raises(TypeError):
+        await reader.read("jobs_eg", -5)
+    assert await db.cursor(-5) == 10  # a failed read is repeated

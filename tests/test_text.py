@@ -1,0 +1,87 @@
+import pytest
+
+from jobsbot.render import job_message
+from jobsbot.textnorm import broken_rule, extract_contacts, fingerprint
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("مطلوب React Developer\nخبرة سنتين", {"برمجة › React"}),
+    ("مطلوب محاسبين تكاليف", {"محاسبة › تكاليف", "محاسبة › محاسب تكاليف"}),
+    ("مطلوب محاسبة حديثة التخرج\nhr@acme.com", {"محاسبة › عامة", "محاسبة › محاسب عام"}),
+    ("مطلوب أفراد أمن إداري بمقر إداري", {"أمن وحراسة › أمن منشآت"}),
+    ("مطلوب سائقين لشركة بالثامن من أكتوبر", {"سائقين وتوصيل"}),
+    ("مطلوب مهندسين", {"هندسة"}),
+    ("مطلوب مهندس شبكات", {"IT › شبكات"}),
+    ("مطلوب HR Generalist", {"موارد بشرية › HR عام"}),
+    ("مطلوب مندوبو مبيعات", {"مبيعات › مندوب مبيعات"}),
+    ("JavaScript is fun", set()),
+    ("صباح الخير يا جماعة", set()),
+])
+def test_classify(taxonomy, text, expected):
+    assert {taxonomy.label(k) for k in taxonomy.classify(text)} == expected
+
+
+@pytest.mark.parametrize("text", [
+    "مطلوب للعمل في الثامن من أكتوبر",
+    "بيئة عمل آمنة وتأمينات اجتماعية",
+    "مدرسة في 6 أكتوبر",
+])
+def test_words_that_only_look_like_jobs(taxonomy, text):
+    assert taxonomy.classify(text) == set()
+
+
+def test_title_wins_but_details_refine_it(taxonomy):
+    secretary = "مطلوب سكرتيرة تنفيذية\nالمعادي\nالمهام:\nالتنسيق مع محاسب الشركة والسائق"
+    assert taxonomy.classify(secretary) == {"f40.s1"}
+    assert taxonomy.classify("مطلوب مهندسين\nالقاهرة\nمجزي\nمهندس مدني خبرة، والتنسيق مع محاسب") == {"f75.s1"}
+
+
+def test_tree_is_the_old_one(taxonomy):
+    levels = [k.count(".") for k in taxonomy.by_key]
+    assert [levels.count(i) for i in range(3)] == [77, 399, 123]
+
+
+def test_toggle(taxonomy):
+    assert taxonomy.toggle({"f9.s1.c1", "f9.s1.c2", "f59"}, "f9.s1") == {"f9.s1", "f59"}
+    assert taxonomy.toggle({"f9.s1"}, "f9.s1.c1") == {"f9.s1.c2", "f9.s1.c3", "f9.s1.c4"}
+    assert taxonomy.toggle({"f9"}, "f9") == set()
+
+
+@pytest.mark.parametrize("text, broken", [
+    ("بدون رسوم او اشتراك", False), ("رسوم التسجيل 100", True), ("للعمل بالسعودية", True),
+    ("مصاريف انتقال", False), ("https://bit.ly/x", True), ("انا محتاج شغل ضروري", True),
+])
+def test_rules(text, broken):
+    assert broken_rule(text) is broken
+
+
+def test_callback_data_fits_telegram_limit(taxonomy):
+    assert all(len(f"r:set:9999999999999:{k}".encode()) <= 64 for k in taxonomy.by_key)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("واتس ٠١٠١٢٣٤٥٦٧٨", ["01012345678"]),
+    ("+20 101 234 5678", ["+201012345678"]),
+    ("ابعت على hr@acme.com.", ["hr@acme.com"]),
+    ("قدم هنا: https://forms.gle/abc، وشكرا", ["https://forms.gle/abc"]),
+    ("راسل @acme_hr", ["@acme_hr"]),
+    ("الخط الساخن: 19123", ["19123"]),
+    ("https://t.me/wazaef_egypt https://www.facebook.com/groups/1", []),
+    ("المرتب من 10000-12000 جنيه", []),
+    ("المرتب 8000 - 12000", []),
+])
+def test_contacts(text, expected):
+    assert extract_contacts(text) == expected
+
+
+def test_fingerprint_ignores_decoration():
+    assert fingerprint("🔥 مطلوب مُحاسب!!\n0101") == fingerprint("مطلوب محاسب ٠١٠١")
+    assert fingerprint("مطلوب محاسب 0101") != fingerprint("مطلوب محاسب 0102")
+
+
+def test_long_job_fits_and_keeps_contact(taxonomy):
+    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None}
+    text = job_message(job, ["f9.s1.c1"], taxonomy)
+    assert "01012345678" in text and "…" in text
+    from html import unescape
+    assert len(unescape(text)) < 4096

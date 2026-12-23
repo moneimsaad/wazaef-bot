@@ -1,0 +1,137 @@
+import os
+import time
+import uuid
+from datetime import datetime, timezone
+
+import asyncpg
+import pytest
+from aiogram import Bot, Dispatcher
+from aiogram.client.session.base import BaseSession
+from aiogram.methods import AnswerCallbackQuery, EditMessageText, GetUpdates, SendMessage
+from aiogram.types import Chat, Message, Update
+
+from jobsbot.config import Settings
+from jobsbot.db import Database
+from jobsbot.handlers import build_router
+from jobsbot.taxonomy import Taxonomy
+
+DSN = os.environ.get("TEST_DATABASE_URL", "postgresql://postgres@127.0.0.1:5433/postgres")
+ADMIN, CHANNEL = 999, -1001
+
+
+class FakeTelegram(BaseSession):
+    """Stands in for Telegram: records calls, and raises whatever `errors` holds."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls, self.errors, self.updates, self.offsets, self.n = [], [], [], [], 1000
+
+    async def close(self):
+        pass
+
+    async def stream_content(self, *a, **k):
+        yield b""
+
+    async def make_request(self, bot, method, timeout=None):
+        if isinstance(method, GetUpdates):
+            self.offsets.append(method.offset)
+            return [u for u in self.updates if method.offset is None or u.update_id >= method.offset]
+        if self.errors and isinstance(method, SendMessage):
+            error = self.errors.pop(0)
+            if error:
+                raise error(method)
+        self.calls.append(method)
+        if isinstance(method, (SendMessage, EditMessageText)):
+            self.n += 1
+            return Message(message_id=self.n, date=datetime.now(timezone.utc), chat=Chat(id=method.chat_id, type="private"))
+        return True
+
+    def sent(self, chat_id=None):
+        return [c.text for c in self.calls if isinstance(c, SendMessage) and chat_id in (None, c.chat_id)]
+
+    def last_view(self):
+        return [c for c in self.calls if isinstance(c, (SendMessage, EditMessageText))][-1]
+
+    def alerts(self):
+        return [c.text for c in self.calls if isinstance(c, AnswerCallbackQuery)]
+
+
+@pytest.fixture(scope="session")
+def taxonomy():
+    return Taxonomy.load()
+
+
+@pytest.fixture
+def settings():
+    return Settings(_env_file=None, bot_token="1:x", database_url=DSN, admin_ids=str(ADMIN), source_channels=f"{CHANNEL},@Jobs_EG")
+
+
+REACT, ANGULAR, FRONTEND = "f9.s1.c1", "f9.s1.c2", "f9.s1"
+PROGRAMMING, ENGINEERING, CIVIL = "f9", "f75", "f75.s1"
+
+
+@pytest.fixture
+async def db():
+    """A fresh schema per test, dropped afterwards."""
+    schema = "t_" + uuid.uuid4().hex
+    con = await asyncpg.connect(DSN)
+    await con.execute(f"CREATE SCHEMA {schema}")
+    database = await Database.connect(DSN, server_settings={"search_path": schema})
+    await database.migrate()
+    yield database
+    await database.close()
+    await con.execute(f"DROP SCHEMA {schema} CASCADE")
+    await con.close()
+
+
+@pytest.fixture
+def tg():
+    return FakeTelegram()
+
+
+@pytest.fixture
+def bot(tg):
+    return Bot("1:x", session=tg)
+
+
+@pytest.fixture
+def dp(db, settings, taxonomy):
+    d = Dispatcher(db=db, settings=settings, taxonomy=taxonomy)
+    d.include_router(build_router())
+    return d
+
+
+class Factory:
+    def __init__(self):
+        self.n = 0
+
+    def _message(self, chat, user=None, **extra):
+        self.n += 1
+        raw = {"message_id": self.n, "date": int(time.time()), "chat": chat, **extra}
+        if user:
+            raw["from"] = {"id": user, "is_bot": False, "first_name": "U"}
+        return raw
+
+    def text(self, user, text, **extra):
+        if text.startswith("/"):
+            extra["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
+        m = self._message({"id": user, "type": "private"}, user, text=text, **extra)
+        return Update.model_validate({"update_id": self.n, "message": m})
+
+    def press(self, user, data):
+        m = self._message({"id": user, "type": "private"}, text="menu")
+        return Update.model_validate({"update_id": self.n, "callback_query": {
+            "id": str(self.n), "from": {"id": user, "is_bot": False, "first_name": "U"},
+            "chat_instance": "1", "data": data, "message": m}})
+
+    def post(self, text, chat_id=CHANNEL, username=None, field="text", **extra):
+        chat = {"id": chat_id, "type": "channel", "title": "c"}
+        if username:
+            chat["username"] = username
+        m = self._message(chat, **{field: text}, **extra)
+        return Update.model_validate({"update_id": self.n, "channel_post": m})
+
+
+@pytest.fixture
+def make():
+    return Factory()

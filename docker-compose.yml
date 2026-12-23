@@ -1,0 +1,57 @@
+name: wazaef-bot
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "5"}
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jobs
+      POSTGRES_DB: jobs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobs -d jobs"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  bot:
+    build: .
+    restart: unless-stopped
+    stop_grace_period: 20s
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?set BOT_TOKEN in .env}
+      ADMIN_IDS: ${ADMIN_IDS:-}
+      SOURCE_CHANNELS: ${SOURCE_CHANNELS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      SEND_RATE: ${SEND_RATE:-25}
+      JOB_TTL_DAYS: ${JOB_TTL_DAYS:-3}
+      DUPLICATE_WINDOW_DAYS: ${DUPLICATE_WINDOW_DAYS:-14}
+      DATABASE_URL: postgresql://jobs:${POSTGRES_PASSWORD}@db:5432/jobs
+    logging: *logging
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      PGHOST: db
+      PGUSER: jobs
+      PGDATABASE: jobs
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup.sh:/backup.sh:ro
+    command: ["sh", "/backup.sh"]
+    logging: *logging
+
+volumes:
+  db:

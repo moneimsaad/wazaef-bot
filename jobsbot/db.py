@@ -237,11 +237,12 @@ class Database:
     # ---- what users do with a job ----
 
     async def received_job(self, user_id: int, job_id: int) -> asyncpg.Record | None:
-        """A job this user received, with whether they saved it."""
+        """A job this user received, with what they did with it."""
         return await self.pool.fetchrow(
             """SELECT j.id AS job_id, j.status, j.body, j.contacts, j.source_url, j.places,
                       ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics,
-                      EXISTS (SELECT 1 FROM saved WHERE user_id = $1 AND job_id = j.id) AS saved
+                      EXISTS (SELECT 1 FROM saved WHERE user_id = $1 AND job_id = j.id) AS saved,
+                      EXISTS (SELECT 1 FROM applications WHERE user_id = $1 AND job_id = j.id) AS applied
                FROM jobs j JOIN deliveries d ON d.job_id = j.id AND d.user_id = $1 WHERE j.id = $2""",
             user_id, job_id,
         )
@@ -264,11 +265,25 @@ class Database:
         )
 
     async def toggle_saved(self, user_id: int, job_id: int) -> None:
+        await self._toggle("saved", user_id, job_id)
+
+    async def toggle_applied(self, user_id: int, job_id: int) -> None:
+        await self._toggle("applications", user_id, job_id)
+
+    async def _toggle(self, table: str, user_id: int, job_id: int) -> None:
         async with self.pool.acquire() as con, con.transaction():
             if not await con.fetchval(
-                "DELETE FROM saved WHERE user_id = $1 AND job_id = $2 RETURNING true", user_id, job_id
+                f"DELETE FROM {table} WHERE user_id = $1 AND job_id = $2 RETURNING true", user_id, job_id
             ):
-                await con.execute("INSERT INTO saved VALUES ($1, $2) ON CONFLICT DO NOTHING", user_id, job_id)
+                await con.execute(f"INSERT INTO {table} VALUES ($1, $2) ON CONFLICT DO NOTHING", user_id, job_id)
+
+    async def applied(self, user_id: int) -> list[asyncpg.Record]:
+        """The user's own record, so it keeps ads that were stopped later."""
+        return await self.pool.fetch(
+            """SELECT j.id, j.body, to_char(a.applied_at AT TIME ZONE 'Africa/Cairo', 'FMDD/FMMM') AS day
+               FROM applications a JOIN jobs j ON j.id = a.job_id
+               WHERE a.user_id = $1 ORDER BY a.applied_at DESC, j.id DESC""", user_id
+        )
 
     async def saved(self, user_id: int) -> list[asyncpg.Record]:
         return await self.pool.fetch(
@@ -502,6 +517,7 @@ class Database:
                           AND sent_at > now() - interval '1 day') AS sent,
                       (SELECT count(*) FROM deliveries WHERE status IN ('pending', 'sending')) AS queued,
                       (SELECT count(*) FROM deliveries WHERE status = 'failed') AS failed,
+                      (SELECT count(*) FROM applications WHERE applied_at > now() - interval '1 day') AS applied,
                       (SELECT count(*) FROM reports WHERE created_at > now() - interval '1 day') AS reports,
                       (SELECT extract(epoch FROM now() - min(read_at))::int / 60 FROM web_cursor) AS web_minutes"""
         )

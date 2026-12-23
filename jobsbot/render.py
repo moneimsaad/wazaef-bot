@@ -2,6 +2,7 @@ import re
 from html import escape
 from urllib.parse import quote
 
+from aiogram.enums import ButtonStyle
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .places import PLACES
@@ -52,7 +53,7 @@ def share_link(job, username: str) -> str:
     return f"https://t.me/share/url?url={quote(link, safe='')}&text={quote(f'💼 {title}', safe='')}"
 
 
-def job_buttons(job, username: str | None, saved: bool = False) -> InlineKeyboardMarkup:
+def job_buttons(job, username: str | None, saved: bool = False, applied: bool = False) -> InlineKeyboardMarkup:
     def act(text, data):
         return InlineKeyboardButton(text=text, callback_data=data)
 
@@ -64,9 +65,12 @@ def job_buttons(job, username: str | None, saved: bool = False) -> InlineKeyboar
     rows = [
         row,
         [act("⭐ محفوظة" if saved else "☆ احفظها", f"job:save:{job['job_id']}"),
-         act("🚩 بلّغ", f"job:report:{job['job_id']}")],
+         InlineKeyboardButton(
+             text="✅ قدّمت عليها" if applied else "📮 قدّمت", callback_data=f"job:apply:{job['job_id']}",
+             style=ButtonStyle.SUCCESS if applied else None)],
         ([InlineKeyboardButton(text="📤 شارك", url=share_link(job, username))] if username else [])
-        + [act("🎯 تخصصاتي", "new:mine")],
+        + [act("🚩 بلّغ", f"job:report:{job['job_id']}")],
+        [act("🎯 تخصصاتي", "new:mine")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=[r for r in rows if r])
 

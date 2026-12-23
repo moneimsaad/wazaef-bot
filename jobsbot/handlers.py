@@ -22,6 +22,7 @@ COMMANDS = [
     BotCommand(command="mine", description="تخصصاتي"),
     BotCommand(command="topics", description="إضافة تخصص"),
     BotCommand(command="saved", description="الوظايف المحفوظة"),
+    BotCommand(command="applied", description="الوظايف اللي قدّمت عليها"),
     BotCommand(command="places", description="المحافظات"),
     BotCommand(command="settings", description="الإعدادات"),
     BotCommand(command="stop", description="إيقاف الوظايف"),
@@ -58,10 +59,11 @@ async def remove_old_keyboard(handler, event: Message | CallbackQuery, data: dic
     return await handler(event, data)
 
 
-async def send_job(bot: Bot, user_id: int, job, taxonomy: Taxonomy, saved: bool = False, note: str = "") -> None:
+async def send_job(bot: Bot, user_id: int, job, taxonomy: Taxonomy, saved: bool = False, applied: bool = False,
+                   note: str = "") -> None:
     await bot.send_message(
         user_id, job_message(job, job["topics"], taxonomy) + note, parse_mode="HTML",
-        reply_markup=job_buttons(job, await bot_name(bot), saved),
+        reply_markup=job_buttons(job, await bot_name(bot), saved, applied),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
 
@@ -120,6 +122,10 @@ def build_router() -> Router:
     @user.message(F.text == ui.SAVED)
     async def saved(message: Message, db: Database):
         await reply(message, await ui.saved_screen(message.from_user.id, 0, db))
+
+    @user.message(Command("applied"))
+    async def applied(message: Message, db: Database):
+        await reply(message, await ui.applied_screen(message.from_user.id, 0, db))
 
     @user.message(Command("places"))
     @user.message(F.text == ui.PLACE)
@@ -192,18 +198,24 @@ def build_router() -> Router:
         _, action, raw_id = query.data.split(":")
         job_id = int(raw_id)
         job = await db.received_job(uid, job_id)
-        if job is None or action == "open" and job["status"] != "published":
+        if job is None or action == "open" and job["status"] != "published" and not job["applied"]:
             await ack(query, "الوظيفة دي مش متاحة دلوقتي.", alert=True)
             return
         username = await bot_name(bot)
         if action == "open":
             await ack(query)
-            await send_job(bot, uid, job, taxonomy, job["saved"])
+            stopped = "" if job["status"] == "published" else "\n\n⛔ <i>الإعلان ده اتوقف من عندنا، خد بالك.</i>"
+            await send_job(bot, uid, job, taxonomy, job["saved"], job["applied"], stopped)
         elif action == "save":
             await db.toggle_saved(uid, job_id)
             saved = not job["saved"]
             await ack(query, "⭐ اتحفظت. هتلاقيها في «المحفوظة»" if saved else "اتشالت من المحفوظة")
-            await set_buttons(query, job_buttons(job, username, saved))
+            await set_buttons(query, job_buttons(job, username, saved, job["applied"]))
+        elif action == "apply":
+            await db.toggle_applied(uid, job_id)
+            on = not job["applied"]
+            await ack(query, "📮 اتسجلت في «تقديماتي». بالتوفيق!" if on else "اتشالت من «تقديماتي»")
+            await set_buttons(query, job_buttons(job, username, job["saved"], on))
         elif action == "report":
             await ack(query)
             await set_buttons(query, report_buttons(job_id))
@@ -214,12 +226,12 @@ def build_router() -> Router:
             else:
                 note = "شكرًا، بلاغك وصل. لو كتر الإبلاغ عن الإعلان هنوقفه ونراجعه."
             await ack(query, note, alert=True)
-            await set_buttons(query, job_buttons(job, username, job["saved"]))
+            await set_buttons(query, job_buttons(job, username, job["saved"], job["applied"]))
             if held:
                 await tell_admins(bot, settings, "🚩 إعلان اتوقف بسبب بلاغات المشتركين، ومحتاج قرارك: /review")
         else:
             await ack(query)
-            await set_buttons(query, job_buttons(job, username, job["saved"]))
+            await set_buttons(query, job_buttons(job, username, job["saved"], job["applied"]))
 
     @user.callback_query()
     async def menu(query: CallbackQuery, bot: Bot, db: Database, settings: Settings, taxonomy: Taxonomy):
@@ -254,6 +266,8 @@ def build_router() -> Router:
             view = await ui.mine_screen(uid, 0, db, taxonomy)
         elif action == "saved":
             view = await ui.saved_screen(uid, int(arg) if arg.isdecimal() else 0, db)
+        elif action == "applied":
+            view = await ui.applied_screen(uid, int(arg) if arg.isdecimal() else 0, db)
         elif action == "pl":
             if arg == "all" or arg in PLACES.names:
                 await db.set_places(uid, None if arg == "all" else arg)

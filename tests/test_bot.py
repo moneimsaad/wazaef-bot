@@ -502,6 +502,42 @@ async def test_saved_jobs(feed, make, post, db, sender, tg):
     assert await db.saved(2) == [] and jobs(tg, 2) == []  # never received it
 
 
+async def test_applications_are_recorded(feed, make, post, db, sender, tg):
+    job = await received(feed, make, post, db, sender, 1)
+    assert pressed(tg.last_view())[f"job:apply:{job}"] == "📮 قدّمت"
+    await feed(make.text(1, "/applied"))
+    assert "لسه مسجلتش" in tg.last_view().text
+    await feed(make.press(1, f"job:apply:{job}"))
+    assert "تقديماتي" in tg.alerts()[-1]
+    edited = tg.calls[-1].reply_markup.inline_keyboard
+    assert "✅ قدّمت عليها" in [b.text for row in edited for b in row]
+    await feed(make.press(1, f"job:save:{job}"))  # one button must not reset the other
+    texts = [b.text for row in tg.calls[-1].reply_markup.inline_keyboard for b in row]
+    assert "✅ قدّمت عليها" in texts and "⭐ محفوظة" in texts
+    await db.pool.execute("UPDATE applications SET applied_at = '2026-03-04 23:30+00'")
+    await feed(make.press(1, "applied"))
+    assert pressed(tg.last_view())[f"job:open:{job}"].startswith("5/3 • مطلوب React")  # Cairo date
+    await db.pool.execute("UPDATE jobs SET status = 'rejected'")  # stays in the record, with a warning
+    await feed(make.press(1, "applied"), make.press(1, f"job:open:{job}"))
+    assert "اتوقف" in tg.last_view().text
+    await feed(make.press(1, f"job:apply:{job}"))
+    assert await db.applied(1) == []
+    await feed(make.text(2, "/start"), make.press(2, f"job:apply:{job}"))
+    assert await db.applied(2) == []  # never received it
+
+
+async def test_long_application_list_has_pages(feed, make, db, tg):
+    await feed(make.text(1, "/start"))
+    await db.pool.execute("""INSERT INTO jobs (source_chat_id, source_message_id, body, fingerprint, status, posted_at)
+        SELECT 1, n, 'وظيفة ' || n, n, 'published', now() FROM generate_series(1, 20) n""")
+    await db.pool.execute("INSERT INTO applications SELECT 1, id FROM jobs")
+    shown = set()
+    for page in ("applied", "applied:1", "applied:2", "applied:99"):
+        await feed(make.press(1, page))
+        shown |= {d for d in pressed(tg.last_view()) if d.startswith("job:open")}
+    assert len(shown) == 20 and "20 وظيفة" in tg.last_view().text
+
+
 async def test_reports_hold_an_ad_until_an_admin_decides(feed, make, post, db, sender, tg):
     job = await received(feed, make, post, db, sender, 1, 2, 3, 4)
     await db.toggle_saved(1, job)

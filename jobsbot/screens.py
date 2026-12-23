@@ -21,7 +21,7 @@ MINE_PAGE = 8
 SEARCH_TIP = "💡 أسرع طريقة: اكتب شغلك في رسالة، زي «محاسب تكاليف»."
 
 LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "📝 إضافة تخصص", "⚙️ الإعدادات"
-SAVED, PLACE = "⭐ المحفوظة", "📍 المحافظة"
+SAVED, APPLIED, PLACE = "⭐ المحفوظة", "📮 تقديماتي", "📍 المحافظة"
 
 HELP = (
     "<b>❓ إزاي البوت بيشتغل</b>\n\n"
@@ -33,11 +33,13 @@ HELP = (
     "/mine تخصصاتي\n"
     "/topics إضافة تخصص\n"
     "/saved الوظايف المحفوظة\n"
+    "/applied الوظايف اللي قدّمت عليها\n"
     "/places المحافظات\n"
     "/settings الإعدادات\n"
     "/channel القناة\n"
     "/stop إيقاف الوظايف\n"
     "/delete_me حذف بياناتي\n\n"
+    "📮 قدّمت على وظيفة؟ دوس «قدّمت» تحتها عشان تتسجل في «تقديماتي».\n"
     "🚩 إعلان مش مظبوط؟ دوس «بلّغ» تحت الوظيفة.\n"
     "⚠️ متدفعش فلوس لأي حد مقابل وظيفة أو مقابلة."
 )
@@ -152,8 +154,9 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
     return "\n".join(lines), keyboard(
         [first],
         [button(MINE, "mine"), button(ADD, "sec")],
-        [button(SAVED, "saved"), button(PLACE, "pl")],
-        [button(SETTINGS, "set"), button("❓ المساعدة", "help")],
+        [button(SAVED, "saved"), button(APPLIED, "applied")],
+        [button(PLACE, "pl"), button(SETTINGS, "set")],
+        [button("❓ المساعدة", "help")],
     )
 
 
@@ -184,7 +187,7 @@ async def settings_screen(user_id: int, db: Database) -> View:
 
 def delete_screen() -> View:
     return (
-        "<b>🗑 حذف بياناتك</b>\n\nهنمسح حسابك واختياراتك والوظايف المحفوظة وسجل اللي وصلك. مفيش رجوع في الخطوة دي.\n\n"
+        "<b>🗑 حذف بياناتك</b>\n\nهنمسح حسابك واختياراتك والوظايف المحفوظة وتقديماتك وسجل اللي وصلك. مفيش رجوع في الخطوة دي.\n\n"
         "لو عايز توقف الرسايل بس، استخدم «إيقاف الوظايف».",
         keyboard([button("🗑 أيوه، امسح كل حاجة", "delete", RED)], [button("🔙 لا، ارجع", "set")]),
     )
@@ -204,24 +207,36 @@ async def places_screen(user_id: int, db: Database) -> View:
     )
 
 
-async def saved_screen(user_id: int, page: int, db: Database) -> View:
-    jobs = await db.saved(user_id)
+def job_list(title: str, empty: str, jobs: list, page: int, action: str) -> View:
+    """Pages of (job id, label); each opens its job."""
+    home_row = [button("🏠 الرئيسية", "home")]
     if not jobs:
-        return (
-            "<b>⭐ الوظايف المحفوظة</b>\n\nلسه محفظتش حاجة. دوس «احفظها» تحت أي وظيفة عشان ترجعلها بعدين.",
-            keyboard([button("🏠 الرئيسية", "home")]),
-        )
+        return f"{title}\n\n{empty}", keyboard(home_row)
     pages = (len(jobs) + MINE_PAGE - 1) // MINE_PAGE
     page = min(max(page, 0), pages - 1)
-    rows = [
-        [button("💼 " + j["body"].strip().split("\n")[0][:60], f"job:open:{j['id']}")]
-        for j in jobs[page * MINE_PAGE:(page + 1) * MINE_PAGE]
-    ]
-    nav = [button("السابق", f"saved:{page - 1}")] if page else []
-    nav += [button("التالي", f"saved:{page + 1}")] if page < pages - 1 else []
-    return (
-        f"<b>⭐ الوظايف المحفوظة</b>\nعندك {jobs_count(len(jobs))}. دوس على أي واحدة تفتحها.",
-        keyboard(*rows, nav, [button("🏠 الرئيسية", "home")]),
+    rows = [[button(label[:62], f"job:open:{i}")] for i, label in jobs[page * MINE_PAGE:(page + 1) * MINE_PAGE]]
+    nav = [button("السابق", f"{action}:{page - 1}")] if page else []
+    nav += [button("التالي", f"{action}:{page + 1}")] if page < pages - 1 else []
+    return f"{title}\nعندك {jobs_count(len(jobs))}. دوس على أي واحدة تفتحها.", keyboard(*rows, nav, home_row)
+
+
+def job_title(job) -> str:
+    return job["body"].strip().split("\n")[0].strip()
+
+
+async def saved_screen(user_id: int, page: int, db: Database) -> View:
+    jobs = [(j["id"], f"💼 {job_title(j)}") for j in await db.saved(user_id)]
+    return job_list(
+        "<b>⭐ الوظايف المحفوظة</b>",
+        "لسه محفظتش حاجة. دوس «احفظها» تحت أي وظيفة عشان ترجعلها بعدين.", jobs, page, "saved",
+    )
+
+
+async def applied_screen(user_id: int, page: int, db: Database) -> View:
+    jobs = [(j["id"], f"{j['day']} • {job_title(j)}") for j in await db.applied(user_id)]
+    return job_list(
+        "<b>📮 تقديماتي</b>",
+        "لسه مسجلتش أي تقديم. بعد ما تقدم على وظيفة، دوس «قدّمت» تحتها وهتلاقيها هنا بتاريخها.", jobs, page, "applied",
     )
 
 

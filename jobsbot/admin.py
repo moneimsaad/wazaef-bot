@@ -45,6 +45,7 @@ async def stats_card(db: Database):
         f"وظايف اتنشرت: {s['published']}\n"
         f"إعلانات مكررة: {s['duplicates']}\n"
         f"رسايل اتبعتت: {s['sent']}\n"
+        f"ضغطوا «قدّمت»: {s['applied']}\n"
         f"بلاغات: {s['reports']}\n\n"
         "<b>دلوقتي</b>\n"
         f"في الطابور: {s['queued']}\n"

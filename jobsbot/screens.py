@@ -20,7 +20,7 @@ GREEN, BLUE, RED = ButtonStyle.SUCCESS, ButtonStyle.PRIMARY, ButtonStyle.DANGER
 MINE_PAGE = 8
 SEARCH_TIP = "💡 أسرع طريقة: اكتب شغلك في رسالة، زي «محاسب تكاليف»."
 
-LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "➕ إضافة تخصص", "⚙️ الإعدادات"
+LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "📝 إضافة تخصص", "⚙️ الإعدادات"
 SAVED, PLACE = "⭐ المحفوظة", "📍 المحافظة"
 
 HELP = (
@@ -124,7 +124,7 @@ def summary(topics: set[str], taxonomy: Taxonomy, limit: int = 12) -> str:
 
 def footer(topics: set[str], back: str) -> list[list[Button]]:
     """The last rows of every choosing screen: finish, then go back."""
-    done = [button(f"✔️ تم ({len(topics)})", "done", BLUE)] if topics else []
+    done = [button(f"👍 تم ({len(topics)})", "done", BLUE)] if topics else []
     return [done, [button("🔙 رجوع", back), button("🏠 الرئيسية", "home")]]
 
 
@@ -235,7 +235,7 @@ async def sectors_screen(user_id: int, db: Database, taxonomy: Taxonomy) -> View
     ]
     return (
         "<b>🎯 اختيار التخصص</b>\nالخطوة 1 من 3: اختار القطاع\n\n" + SEARCH_TIP,
-        keyboard(*grid(buttons, 24), *([[button(f"✔️ تم ({len(topics)})", "done", BLUE)]] if topics else []),
+        keyboard(*grid(buttons, 24), *([[button(f"👍 تم ({len(topics)})", "done", BLUE)]] if topics else []),
                  [button("🏠 الرئيسية", "home")]),
     )
 
@@ -331,7 +331,7 @@ async def mine_screen(user_id: int, page: int, db: Database, taxonomy: Taxonomy)
     rows = []
     for key in keys[page * MINE_PAGE:(page + 1) * MINE_PAGE]:
         whole = "" if parent(key) else " (المجال كله)"
-        rows.append([button(f"✖️ {taxonomy.label(key)}{whole}", f"x:{key}:{page}")])
+        rows.append([button(f"❌ {taxonomy.label(key)}{whole}", f"x:{key}:{page}")])
     nav = [button("السابق", f"mine:{page - 1}")] if page else []
     nav += [button("التالي", f"mine:{page + 1}")] if page < pages - 1 else []
     return (

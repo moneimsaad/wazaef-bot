@@ -340,6 +340,7 @@ async def test_every_reachable_button_works(feed, make, tg, db, taxonomy):
         if data != "latest":
             view = tg.last_view()
             assert len(view.text) < 4096
+            assert not set("➕➖✖✔") & set(view.text + "".join(pressed(view).values()))  # unreadable on a dark theme
             queue += pressed(view)
             assert all(len(d.encode()) <= 64 for d in pressed(view))
             if data != "home":
@@ -397,7 +398,7 @@ async def test_old_bottom_keyboard_is_removed_once(feed, make, tg, db, first):
 
 async def test_old_keyboard_words_are_not_a_search(feed, make, tg):
     await subscribe(feed, make, 1, R)
-    for text, expected in [(ui.LATEST, "وظايف"), (ui.MINE, "تخصصاتي"), (ui.ADD, "الخطوة 1"), (ui.SETTINGS, "الإعدادات"),
+    for text, expected in [(ui.LATEST, "وظايف"), (ui.MINE, "تخصصاتي"), ("➕ إضافة تخصص", "الخطوة 1"), (ui.SETTINGS, "الإعدادات"),
                            (ui.SAVED, "المحفوظة"), (ui.PLACE, "المحافظات")]:
         await feed(make.text(1, text))
         assert expected in tg.last_view().text and "نتايج" not in tg.last_view().text

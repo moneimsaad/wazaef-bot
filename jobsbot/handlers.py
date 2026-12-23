@@ -38,7 +38,7 @@ async def send_latest(user_id: int, db: Database, settings: Settings) -> tuple[s
     if (await db.user(user_id))["state"] != "active":
         return "الوظايف متوقفة عندك. شغّلها من ⚙️ الإعدادات.", False
     if not await db.topics(user_id):
-        return "اختار تخصصك الأول من «➕ إضافة تخصص».", False
+        return "اختار تخصصك الأول من «📝 إضافة تخصص».", False
     count = await db.queue_latest(user_id, settings.job_ttl_days)
     if not count:
         return "مفيش وظايف جديدة في تخصصاتك دلوقتي. أول ما تنزل هتوصلك 🔔", False
@@ -112,7 +112,7 @@ def build_router() -> Router:
         await reply(message, await ui.mine_screen(message.from_user.id, 0, db, taxonomy))
 
     @user.message(Command("topics"))
-    @user.message(F.text == ui.ADD)
+    @user.message(F.text.in_({ui.ADD, "➕ إضافة تخصص"}))
     async def add(message: Message, db: Database, taxonomy: Taxonomy):
         await reply(message, await ui.sectors_screen(message.from_user.id, db, taxonomy))
 
@@ -236,7 +236,7 @@ def build_router() -> Router:
             if action != "d" and arg in taxonomy.by_key:
                 await db.change_topics(uid, lambda old: taxonomy.toggle(old, arg))
                 on = ui.chosen(arg, await db.topics(uid))
-                note = f"{'✅ اتضاف' if on else '➖ اتشال'}: {taxonomy.by_key[arg].name}"
+                note = f"{'✅ اتضاف' if on else '❌ اتشال'}: {taxonomy.by_key[arg].name}"
             view = await ui.node_screen(uid, parent(arg) if action == "t" else arg, db, taxonomy)
         elif action == "done" and await db.topics(uid):
             view = await ui.done_screen(uid, db, settings, taxonomy)
@@ -245,7 +245,7 @@ def build_router() -> Router:
         elif action == "x":
             key, _, page = arg.partition(":")
             await db.change_topics(uid, lambda old: old - {key})
-            note = f"➖ اتشال: {taxonomy.label(key)}"
+            note = f"❌ اتشال: {taxonomy.label(key)}"
             view = await ui.mine_screen(uid, int(page) if page.isdecimal() else 0, db, taxonomy)
         elif action == "clear" and (topics := await db.topics(uid)):
             view = ui.clear_screen(len(topics))

@@ -8,12 +8,13 @@ from aiogram.types import BotCommand, CallbackQuery, InlineKeyboardMarkup, Messa
 from .config import Settings
 from .db import Database
 from .ingest import Post, ingest
-from .render import job_message
+from .render import REPORT_REASONS, job_message
 from .screens import BLUE, GREEN, RED, button, grid, keyboard
 from .taxonomy import Taxonomy
 from .telegram import ack, show
 
-REASONS = {"no_topic": "التخصص مش واضح", "no_contact": "مفيش وسيلة تواصل", "rules": "ممكن يكون مخالف لقواعد النشر"}
+REASONS = {"no_topic": "التخصص مش واضح", "no_contact": "مفيش وسيلة تواصل", "rules": "ممكن يكون مخالف لقواعد النشر",
+           "reports": "المشتركين بلّغوا عنه"}
 ADMIN_COMMANDS = [
     BotCommand(command="stats", description="أدمن: الأرقام"),
     BotCommand(command="review", description="أدمن: مراجعة الإعلانات"),
@@ -38,7 +39,8 @@ async def stats_card(db: Database):
         "<b>آخر 24 ساعة</b>\n"
         f"وظايف اتنشرت: {s['published']}\n"
         f"إعلانات مكررة: {s['duplicates']}\n"
-        f"رسايل اتبعتت: {s['sent']}\n\n"
+        f"رسايل اتبعتت: {s['sent']}\n"
+        f"بلاغات: {s['reports']}\n\n"
         "<b>دلوقتي</b>\n"
         f"في الطابور: {s['queued']}\n"
         f"رسايل فشلت: {s['failed']}\n"
@@ -55,6 +57,8 @@ async def review_card(job, db: Database, taxonomy: Taxonomy):
         job, sorted(topics), taxonomy
     )
     text += "\n\nالتصنيف: " + (escape("، ".join(taxonomy.label(t) for t in sorted(topics)[:8])) or "غير مصنف")
+    if counts := await db.reports(job["id"]):
+        text += "\n\n<b>البلاغات:</b>\n" + "\n".join(f"{REPORT_REASONS[r]}: {n}" for r, n in counts.items())
     rows = [[button("✅ نشر", f"r:ok:{job['id']}", GREEN)]] if topics else []
     rows.append([button("🎯 تحديد التخصص", f"r:cat:{job['id']}"), button("❌ رفض", f"r:no:{job['id']}", RED)])
     return text, keyboard(*rows)

@@ -1,5 +1,7 @@
 import pytest
 
+from jobsbot.places import PLACES
+
 from jobsbot.render import job_message, whatsapp
 from jobsbot.textnorm import broken_rule, extract_contacts, fingerprint
 
@@ -99,7 +101,7 @@ def test_fingerprint_ignores_decoration():
 
 
 def test_long_job_fits_and_keeps_contact(taxonomy):
-    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None}
+    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None, "places": []}
     text = job_message(job, ["f9.s1.c1"], taxonomy)
     assert "01012345678" in text and "…" in text
     from html import unescape
@@ -116,3 +118,14 @@ def test_whatsapp_link(contact, link):
 
 def test_every_domain_is_in_one_sector(taxonomy):
     assert sum(len(s.domains) for s in taxonomy.sectors.values()) == len(taxonomy.domains) == 77
+
+
+@pytest.mark.parametrize("ad, places", [
+    ("مطلوب محاسب\nالمعادي", ["cairo"]), ("للعمل بشبرا الخيمة", ["qalyubia"]), ("فرع جسر السويس", ["cairo"]),
+    ("6 أكتوبر والعاشر من رمضان", ["giza", "sharqia"]), ("القاهرة الكبرى", ["cairo", "giza", "qalyubia"]),
+    ("مطلوب المهندسين فورا", []), ("مكتب بالمهندسين", ["giza"]), ("مطلوب محاسب\nالمهندسين", ["giza"]),
+    ("للتواصل م/ فيصل", []), ("شارع فيصل", ["giza"]), ("قناة تليفزيونية", []), ("حلويات شرقية", []),
+    ("شغل من البيت بالمعادي", ["cairo", "remote"]), ("Office in New Cairo", ["cairo"]), ("jobs@cairo.com", []),
+])
+def test_places(ad, places):
+    assert PLACES.find(ad) == places

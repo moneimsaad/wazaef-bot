@@ -6,6 +6,7 @@ from aiogram.types import Message
 
 from .config import Settings
 from .db import Database, NewJob
+from .places import PLACES
 from .taxonomy import Taxonomy
 from .textnorm import broken_rule, clean_body, extract_contacts, fingerprint, is_contact
 
@@ -59,6 +60,7 @@ async def ingest(
         topics=topics,
         review_reason=reason,
         posted_at=post.date,
+        places=PLACES.find(body),
     )
     job_id, status = await db.add_job(job, settings.duplicate_window_days, queue=fresh and recent)
     log.info("job chat=%s message=%s id=%s status=%s", post.chat_id, post.message_id, job_id, status)

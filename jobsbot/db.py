@@ -20,11 +20,16 @@ LEASE_SECONDS = 180
 MATCH = """(starts_with(jt.topic || '.', ut.topic || '.')
             OR (starts_with(ut.topic, jt.topic || '.') AND (jt.topic LIKE '%.%' OR u.include_general)))"""
 
+# Does the place of job j suit user u? Unknown places are sent rather than lost.
+PLACE = "(u.places = '{}' OR j.places = '{}' OR 'remote' = ANY(j.places) OR u.places && j.places)"
+QUIET_NOW = "extract(hour FROM now() AT TIME ZONE 'Africa/Cairo') NOT BETWEEN 8 AND 22"  # 23:00 to 08:00
+
 # Published, still fresh jobs that suit user $1 and did not reach them. $2 = days.
 UNSEEN = f"""FROM jobs j JOIN users u ON u.id = $1
     LEFT JOIN deliveries d ON d.job_id = j.id AND d.user_id = $1
     WHERE j.status = 'published' AND j.published_at > now() - make_interval(days => $2)
-      AND u.state = 'active' AND (d.job_id IS NULL OR d.status = 'cancelled')
+      AND u.state = 'active' AND {PLACE}
+      AND (d.job_id IS NULL OR d.status = 'cancelled' OR d.status = 'pending' AND u.quiet AND NOT d.asked)
       AND EXISTS (SELECT 1 FROM job_topics jt JOIN user_topics ut ON ut.user_id = $1 AND {MATCH}
                   WHERE jt.job_id = j.id)"""
 
@@ -40,6 +45,7 @@ class NewJob:
     topics: set[str]
     review_reason: str | None
     posted_at: datetime
+    places: list[str]
 
 
 class Database:
@@ -150,11 +156,11 @@ class Database:
                 status = "published"
             job_id = await con.fetchval(
                 """INSERT INTO jobs (source_chat_id, source_message_id, source_url, body, contacts, fingerprint,
-                                     status, review_reason, posted_at, published_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $7 = 'published' THEN $9::timestamptz END)
+                                     status, review_reason, posted_at, places, published_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $7 = 'published' THEN $9::timestamptz END)
                    ON CONFLICT (source_chat_id, source_message_id) DO NOTHING RETURNING id""",
                 job.chat_id, job.message_id, job.url, job.body, job.contacts, job.fingerprint,
-                status, job.review_reason, job.posted_at,
+                status, job.review_reason, job.posted_at, job.places,
             )
             if job_id is None:
                 return None, "seen"
@@ -172,7 +178,8 @@ class Database:
     async def _queue_job(con, job_id: int) -> int:
         result = await con.execute(
             f"""INSERT INTO deliveries (user_id, job_id)
-               SELECT u.id, $1 FROM users u WHERE u.state = 'active' AND EXISTS (
+               SELECT u.id, $1 FROM users u JOIN jobs j ON j.id = $1
+               WHERE u.state = 'active' AND {PLACE} AND EXISTS (
                    SELECT 1 FROM user_topics ut JOIN job_topics jt ON jt.job_id = $1 AND {MATCH}
                    WHERE ut.user_id = u.id)
                ON CONFLICT DO NOTHING""",
@@ -183,10 +190,10 @@ class Database:
     async def queue_latest(self, user_id: int, ttl_days: int, limit: int = 5) -> int:
         """Queue the newest matching jobs the user has not received yet."""
         result = await self.pool.execute(
-            f"""INSERT INTO deliveries (user_id, job_id) SELECT $1, j.id {UNSEEN}
+            f"""INSERT INTO deliveries (user_id, job_id, asked) SELECT $1, j.id, true {UNSEEN}
                 ORDER BY j.published_at DESC LIMIT $3
-                ON CONFLICT (user_id, job_id) DO UPDATE SET status = 'pending', next_attempt_at = now()
-                WHERE deliveries.status = 'cancelled'""",
+                ON CONFLICT (user_id, job_id) DO UPDATE SET status = 'pending', next_attempt_at = now(), asked = true
+                WHERE deliveries.status IN ('cancelled', 'pending')""",
             user_id, ttl_days, limit,
         )
         return int(result.split()[-1])
@@ -200,6 +207,65 @@ class Database:
             """SELECT count(*) FROM deliveries WHERE user_id = $1 AND status = 'sent'
                AND sent_at > now() - interval '7 days'""", user_id
         )
+
+    async def set_places(self, user_id: int, key: str | None) -> None:
+        """Toggle one governorate; None means everywhere."""
+        await self.pool.execute(
+            """UPDATE users SET places = CASE WHEN $2::text IS NULL THEN '{}'
+                   WHEN $2 = ANY(places) THEN array_remove(places, $2) ELSE places || $2 END
+               WHERE id = $1""", user_id, key
+        )
+
+    async def toggle_quiet(self, user_id: int) -> None:
+        await self.pool.execute("UPDATE users SET quiet = NOT quiet WHERE id = $1", user_id)
+
+    # ---- what users do with a job ----
+
+    async def received_job(self, user_id: int, job_id: int) -> asyncpg.Record | None:
+        """A job this user received, with whether they saved it."""
+        return await self.pool.fetchrow(
+            """SELECT j.id AS job_id, j.status, j.body, j.contacts, j.source_url, j.places,
+                      ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics,
+                      EXISTS (SELECT 1 FROM saved WHERE user_id = $1 AND job_id = j.id) AS saved
+               FROM jobs j JOIN deliveries d ON d.job_id = j.id AND d.user_id = $1 WHERE j.id = $2""",
+            user_id, job_id,
+        )
+
+    async def toggle_saved(self, user_id: int, job_id: int) -> None:
+        async with self.pool.acquire() as con, con.transaction():
+            if not await con.fetchval(
+                "DELETE FROM saved WHERE user_id = $1 AND job_id = $2 RETURNING true", user_id, job_id
+            ):
+                await con.execute("INSERT INTO saved VALUES ($1, $2) ON CONFLICT DO NOTHING", user_id, job_id)
+
+    async def saved(self, user_id: int) -> list[asyncpg.Record]:
+        return await self.pool.fetch(
+            """SELECT j.id, j.body FROM saved s JOIN jobs j ON j.id = s.job_id
+               WHERE s.user_id = $1 AND j.status = 'published' ORDER BY s.saved_at DESC""", user_id
+        )
+
+    async def report(self, user_id: int, job_id: int, reason: str, limit: int) -> bool:
+        """Record a report. True when it is the one that puts the ad on hold.
+
+        A held ad goes back to review, and the queue skips it until an admin decides.
+        """
+        async with self.pool.acquire() as con, con.transaction():
+            await con.execute("SELECT 1 FROM jobs WHERE id = $1 FOR UPDATE", job_id)
+            await con.execute(
+                """INSERT INTO reports (user_id, job_id, reason) VALUES ($1, $2, $3)
+                   ON CONFLICT (user_id, job_id) DO UPDATE SET reason = $3""", user_id, job_id, reason
+            )
+            return bool(await con.fetchval(
+                """UPDATE jobs SET status = 'review', review_reason = 'reports'
+                   WHERE id = $1 AND status = 'published' AND NOT cleared
+                     AND (SELECT count(*) FROM reports WHERE job_id = $1 AND reason <> 'topic') >= $2
+                   RETURNING true""", job_id, limit
+            ))
+
+    async def reports(self, job_id: int) -> dict[str, int]:
+        return {r["reason"]: r["n"] for r in await self.pool.fetch(
+            "SELECT reason, count(*) AS n FROM reports WHERE job_id = $1 GROUP BY reason", job_id
+        )}
 
     async def cursor(self, chat_id: int) -> int | None:
         return await self.pool.fetchval("SELECT last_id FROM web_cursor WHERE chat_id = $1", chat_id)
@@ -226,7 +292,8 @@ class Database:
         """Publish a job under review; None when another admin already decided."""
         async with self.pool.acquire() as con, con.transaction():
             updated = await con.fetchval(
-                """UPDATE jobs SET status = 'published', published_at = now()
+                """UPDATE jobs SET status = 'published', cleared = true,
+                          published_at = COALESCE(published_at, now())
                    WHERE id = $1 AND status = 'review' RETURNING id""", job_id
             )
             if updated is None:
@@ -245,9 +312,11 @@ class Database:
     async def claim(self) -> asyncpg.Record | None:
         """Take one due delivery. A user is served at most about once a second."""
         return await self.pool.fetchrow(
-            """WITH due AS (
+            f"""WITH due AS (
                    SELECT d.user_id, d.job_id FROM deliveries d JOIN users u ON u.id = d.user_id
+                   JOIN jobs j ON j.id = d.job_id
                    WHERE d.status = 'pending' AND d.next_attempt_at <= now()
+                     AND j.status = 'published' AND (d.asked OR NOT u.quiet OR NOT ({QUIET_NOW}))
                      AND u.state = 'active' AND u.next_send_at <= now()
                    ORDER BY d.next_attempt_at, d.job_id LIMIT 1
                    FOR UPDATE OF d, u SKIP LOCKED
@@ -260,7 +329,7 @@ class Database:
                    FROM due WHERE d.user_id = due.user_id AND d.job_id = due.job_id
                    RETURNING d.user_id, d.job_id, d.attempts
                )
-               SELECT t.user_id, t.job_id, t.attempts, j.body, j.contacts, j.source_url,
+               SELECT t.user_id, t.job_id, t.attempts, j.places, j.body, j.contacts, j.source_url,
                       ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics
                FROM taken t JOIN jobs j ON j.id = t.job_id""",
             float(LEASE_SECONDS),
@@ -319,5 +388,6 @@ class Database:
                           AND sent_at > now() - interval '1 day') AS sent,
                       (SELECT count(*) FROM deliveries WHERE status IN ('pending', 'sending')) AS queued,
                       (SELECT count(*) FROM deliveries WHERE status = 'failed') AS failed,
+                      (SELECT count(*) FROM reports WHERE created_at > now() - interval '1 day') AS reports,
                       (SELECT extract(epoch FROM now() - min(read_at))::int / 60 FROM web_cursor) AS web_minutes"""
         )

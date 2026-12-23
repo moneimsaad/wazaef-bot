@@ -15,17 +15,10 @@ from .ingest import ingest_channel_post
 from .polling import Poller
 from .sender import Sender
 from .taxonomy import Taxonomy
+from .telegram import tell_admins
 from .web import WebReader
 
 log = logging.getLogger("jobsbot")
-
-
-async def tell_admins(bot: Bot, settings: Settings, text: str) -> None:
-    for admin_id in settings.admin_ids:
-        try:
-            await bot.send_message(admin_id, text)
-        except Exception as e:
-            log.warning("could not message admin %s: %s", admin_id, e)
 
 
 async def maintenance(bot: Bot, db: Database, settings: Settings) -> None:

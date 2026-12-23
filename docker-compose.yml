@@ -33,6 +33,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       SEND_RATE: ${SEND_RATE:-25}
       JOB_TTL_DAYS: ${JOB_TTL_DAYS:-3}
+      REPORT_LIMIT: ${REPORT_LIMIT:-3}
       DUPLICATE_WINDOW_DAYS: ${DUPLICATE_WINDOW_DAYS:-14}
       DATABASE_URL: postgresql://jobs:${POSTGRES_PASSWORD}@db:5432/jobs
     logging: *logging

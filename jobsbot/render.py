@@ -3,6 +3,7 @@ from html import escape
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from .places import PLACES
 from .taxonomy import Taxonomy
 
 BODY_LIMIT = 3000
@@ -21,6 +22,8 @@ def job_message(job, topics, taxonomy: Taxonomy) -> str:
     parts = [f"💼 <b>{escape(title.strip())}</b>"]
     if fields:
         parts.append(f"🏷 <i>{escape(fields)}</i>")
+    if job["places"]:
+        parts.append(f"📍 {PLACES.label(job['places'][:4])}")
     if rest.strip():
         parts += ["", escape(rest.strip())]
     # Links hidden behind words, or contacts that fell in the cut part.
@@ -41,12 +44,30 @@ def whatsapp(contacts: list[str]) -> str | None:
     return None
 
 
-def job_buttons(job) -> InlineKeyboardMarkup:
+def job_buttons(job, saved: bool = False) -> InlineKeyboardMarkup:
+    def act(text, data):
+        return InlineKeyboardButton(text=text, callback_data=data)
+
     row = []
     if link := whatsapp(job["contacts"]):
         row.append(InlineKeyboardButton(text="💬 واتساب", url=link))
     if job["source_url"]:
         row.append(InlineKeyboardButton(text="🔗 الإعلان", url=job["source_url"]))
+    rows = [
+        row,
+        [act("⭐ محفوظة" if saved else "☆ احفظها", f"job:save:{job['job_id']}"),
+         act("🚩 بلّغ", f"job:report:{job['job_id']}")],
+        [act("🎯 تعديل تخصصاتي", "new:mine")],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[r for r in rows if r])
+
+
+REPORT_REASONS = {"scam": "🚨 نصب أو بيطلب فلوس", "closed": "🔒 الوظيفة اتقفلت", "topic": "🏷 مش تخصصي"}
+
+
+def report_buttons(job_id: int) -> InlineKeyboardMarkup:
+    rows = [(text, f"job:{reason}:{job_id}") for reason, text in REPORT_REASONS.items()]
+    rows.append(("🔙 رجوع", f"job:back:{job_id}"))
     return InlineKeyboardMarkup(
-        inline_keyboard=[row, [InlineKeyboardButton(text="🎯 تعديل تخصصاتي", callback_data="new:mine")]]
+        inline_keyboard=[[InlineKeyboardButton(text=text, callback_data=data)] for text, data in rows]
     )

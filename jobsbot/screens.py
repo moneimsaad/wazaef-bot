@@ -11,6 +11,7 @@ from aiogram.types import InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMar
 
 from .config import Settings
 from .db import Database
+from .places import PLACES
 from .taxonomy import Node, Taxonomy, parent
 
 View = tuple[str, InlineKeyboardMarkup]
@@ -20,10 +21,12 @@ MINE_PAGE = 8
 SEARCH_TIP = "💡 أسرع طريقة: اكتب شغلك في رسالة، زي «محاسب تكاليف»."
 
 LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "➕ إضافة تخصص", "⚙️ الإعدادات"
+SAVED, PLACE = "⭐ المحفوظة", "📍 المحافظة"
 
 MAIN_KEYBOARD = ReplyKeyboardMarkup(
     keyboard=[[KeyboardButton(text=LATEST), KeyboardButton(text=MINE)],
-              [KeyboardButton(text=ADD), KeyboardButton(text=SETTINGS)]],
+              [KeyboardButton(text=ADD), KeyboardButton(text=SAVED)],
+              [KeyboardButton(text=PLACE), KeyboardButton(text=SETTINGS)]],
     resize_keyboard=True,
     is_persistent=True,
     input_field_placeholder="اكتب شغلك، زي: محاسب",
@@ -38,10 +41,13 @@ HELP = (
     "/latest أحدث الوظايف\n"
     "/mine تخصصاتي\n"
     "/topics إضافة تخصص\n"
+    "/saved الوظايف المحفوظة\n"
+    "/places المحافظات\n"
     "/settings الإعدادات\n"
     "/channel القناة\n"
     "/stop إيقاف الوظايف\n"
     "/delete_me حذف بياناتي\n\n"
+    "🚩 إعلان مش مظبوط؟ دوس «بلّغ» تحت الوظيفة.\n"
     "⚠️ متدفعش فلوس لأي حد مقابل وظيفة أو مقابلة."
 )
 
@@ -98,6 +104,12 @@ def jobs_count(n: int) -> str:
     return plural(n, "وظيفة واحدة", "وظيفتين", "وظايف", "وظيفة")
 
 
+def place_names(keys: list[str]) -> str:
+    if not keys:
+        return "كل المحافظات"
+    return PLACES.label(keys[:4]) + (f" و{len(keys) - 4} كمان" if len(keys) > 4 else "")
+
+
 def summary(topics: set[str], taxonomy: Taxonomy, limit: int = 12) -> str:
     """Choices grouped by domain, one line each."""
     lines = []
@@ -142,12 +154,14 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
         "<b>🏠 الرئيسية</b>", "",
         "🟢 الوظايف شغالة" if active else "⏸ الوظايف متوقفة",
         f"🎯 عندك {choices_count(len(topics))}",
+        f"📍 {place_names(user['places'])}",
         "📬 وصلك آخر 7 أيام: " + (jobs_count(received) if received else "لسه مفيش"),
     ]
     first = button(LATEST, "latest", BLUE) if active else button("▶️ شغّل الوظايف", "resume", GREEN)
     return "\n".join(lines), keyboard(
         [first],
         [button(MINE, "mine"), button(ADD, "sec")],
+        [button(SAVED, "saved"), button(PLACE, "pl")],
         [button(SETTINGS, "set"), button("❓ المساعدة", "help")],
     )
 
@@ -158,27 +172,65 @@ def help_screen() -> View:
 
 async def settings_screen(user_id: int, db: Database) -> View:
     user = await db.user(user_id)
-    active, general = user["state"] == "active", user["include_general"]
+    active, general, quiet = user["state"] == "active", user["include_general"], user["quiet"]
     text = (
         "<b>⚙️ الإعدادات</b>\n\n"
         f"<b>استقبال الوظايف:</b> {'🟢 شغال' if active else '⏸ متوقف'}\n\n"
         f"<b>الإعلانات العامة:</b> {'✅ شغالة' if general else '⬜ مقفولة'}\n"
         "<i>إعلانات في مجالك من غير تحديد التخصص، زي «مطلوب مهندسين». "
-        "شغّلها لو عايز فرص أكتر.</i>"
+        "شغّلها لو عايز فرص أكتر.</i>\n\n"
+        f"<b>ساعات الهدوء:</b> {'🌙 شغالة' if quiet else '⬜ مقفولة'}\n"
+        "<i>من 11 بالليل لـ 8 الصبح مفيش رسايل، والوظايف بتوصلك الصبح.</i>"
     )
     return text, keyboard(
         [button("⏸ إيقاف الوظايف", "stop") if active else button("▶️ تشغيل الوظايف", "resume", GREEN)],
         [button("✅ الإعلانات العامة" if general else "⬜ الإعلانات العامة", "gen", GREEN if general else None)],
-        [button("🗑 حذف بياناتي", "del", RED)],
+        [button("✅ ساعات الهدوء" if quiet else "⬜ ساعات الهدوء", "quiet", GREEN if quiet else None)],
+        [button(PLACE, "pl"), button("🗑 حذف بياناتي", "del", RED)],
         [button("🏠 الرئيسية", "home")],
     )
 
 
 def delete_screen() -> View:
     return (
-        "<b>🗑 حذف بياناتك</b>\n\nهنمسح حسابك واختياراتك وسجل الوظايف اللي وصلتك. مفيش رجوع في الخطوة دي.\n\n"
+        "<b>🗑 حذف بياناتك</b>\n\nهنمسح حسابك واختياراتك والوظايف المحفوظة وسجل اللي وصلك. مفيش رجوع في الخطوة دي.\n\n"
         "لو عايز توقف الرسايل بس، استخدم «إيقاف الوظايف».",
         keyboard([button("🗑 أيوه، امسح كل حاجة", "delete", RED)], [button("🔙 لا، ارجع", "set")]),
+    )
+
+
+async def places_screen(user_id: int, db: Database) -> View:
+    mine = (await db.user(user_id))["places"]
+    buttons = [
+        button(("✅ " if k in mine else "⬜ ") + name, f"pl:{k}", GREEN if k in mine else None)
+        for k, name in PLACES.names.items()
+    ]
+    everywhere = button(("⬜ " if mine else "✅ ") + "كل المحافظات", "pl:all", None if mine else GREEN)
+    return (
+        "<b>📍 المحافظات</b>\nاختار الأماكن اللي تقدر تشتغل فيها.\n\n"
+        "<i>الشغل من البيت، والإعلانات اللي مكانها مش مكتوب، بيوصلوك في كل الأحوال.</i>",
+        keyboard([everywhere], *(buttons[i:i + 3] for i in range(0, len(buttons), 3)), [button("🎯 تخصصاتي", "mine"), button("🏠 الرئيسية", "home")]),
+    )
+
+
+async def saved_screen(user_id: int, page: int, db: Database) -> View:
+    jobs = await db.saved(user_id)
+    if not jobs:
+        return (
+            "<b>⭐ الوظايف المحفوظة</b>\n\nلسه محفظتش حاجة. دوس «احفظها» تحت أي وظيفة عشان ترجعلها بعدين.",
+            keyboard([button("🏠 الرئيسية", "home")]),
+        )
+    pages = (len(jobs) + MINE_PAGE - 1) // MINE_PAGE
+    page = min(max(page, 0), pages - 1)
+    rows = [
+        [button("💼 " + j["body"].strip().split("\n")[0][:60], f"job:open:{j['id']}")]
+        for j in jobs[page * MINE_PAGE:(page + 1) * MINE_PAGE]
+    ]
+    nav = [button("السابق", f"saved:{page - 1}")] if page else []
+    nav += [button("التالي", f"saved:{page + 1}")] if page < pages - 1 else []
+    return (
+        f"<b>⭐ الوظايف المحفوظة</b>\nعندك {jobs_count(len(jobs))}. دوس على أي واحدة تفتحها.",
+        keyboard(*rows, nav, [button("🏠 الرئيسية", "home")]),
     )
 
 
@@ -257,7 +309,8 @@ async def search_screen(user_id: int, text: str, db: Database, taxonomy: Taxonom
 
 async def done_screen(user_id: int, db: Database, settings: Settings, taxonomy: Taxonomy) -> View:
     topics = await db.topics(user_id)
-    active = (await db.user(user_id))["state"] == "active"
+    user = await db.user(user_id)
+    active = user["state"] == "active"
     waiting = await db.count_latest(user_id, settings.job_ttl_days)
     if not active:
         tail, first = "⏸ الوظايف متوقفة عندك دلوقتي.", button("▶️ شغّل الوظايف", "resume", GREEN)
@@ -267,8 +320,9 @@ async def done_screen(user_id: int, db: Database, settings: Settings, taxonomy: 
     else:
         tail, first = "أول ما تنزل وظيفة مناسبة هتوصلك هنا. 🔔", None
     return (
-        f"<b>✅ اختياراتك اتحفظت</b>\n\n{summary(topics, taxonomy)}\n\n{tail}",
-        keyboard([first] if first else [], [button(ADD, "sec"), button(MINE, "mine")], [button("🏠 الرئيسية", "home")]),
+        f"<b>✅ اختياراتك اتحفظت</b>\n\n{summary(topics, taxonomy)}\n📍 {place_names(user['places'])}\n\n{tail}",
+        keyboard([first] if first else [], [button("📍 حدد محافظتك", "pl")] if not user["places"] else [],
+                 [button(ADD, "sec"), button(MINE, "mine")], [button("🏠 الرئيسية", "home")]),
     )
 
 

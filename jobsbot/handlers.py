@@ -1,20 +1,24 @@
 """Connects commands, typed text and buttons to the screens."""
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import BotCommand, CallbackQuery, Message, ReplyKeyboardRemove
+from aiogram.types import BotCommand, CallbackQuery, LinkPreviewOptions, Message, ReplyKeyboardRemove
 
 from . import screens as ui
 from .admin import build_admin_router
 from .config import Settings
 from .db import Database
+from .places import PLACES
+from .render import REPORT_REASONS, job_buttons, job_message, report_buttons
 from .taxonomy import Taxonomy, parent
-from .telegram import ack, show
+from .telegram import ack, set_buttons, show, tell_admins
 
 COMMANDS = [
     BotCommand(command="start", description="الرئيسية"),
     BotCommand(command="latest", description="أحدث الوظايف"),
     BotCommand(command="mine", description="تخصصاتي"),
     BotCommand(command="topics", description="إضافة تخصص"),
+    BotCommand(command="saved", description="الوظايف المحفوظة"),
+    BotCommand(command="places", description="المحافظات"),
     BotCommand(command="settings", description="الإعدادات"),
     BotCommand(command="stop", description="إيقاف الوظايف"),
     BotCommand(command="help", description="المساعدة"),
@@ -67,6 +71,16 @@ def build_router() -> Router:
     @user.message(F.text == ui.ADD)
     async def add(message: Message, db: Database, taxonomy: Taxonomy):
         await reply(message, await ui.sectors_screen(message.from_user.id, db, taxonomy))
+
+    @user.message(Command("saved"))
+    @user.message(F.text == ui.SAVED)
+    async def saved(message: Message, db: Database):
+        await reply(message, await ui.saved_screen(message.from_user.id, 0, db))
+
+    @user.message(Command("places"))
+    @user.message(F.text == ui.PLACE)
+    async def places(message: Message, db: Database):
+        await reply(message, await ui.places_screen(message.from_user.id, db))
 
     @user.message(Command("settings"))
     @user.message(F.text == ui.SETTINGS)
@@ -127,6 +141,44 @@ def build_router() -> Router:
         text, markup = await ui.mine_screen(query.from_user.id, 0, db, taxonomy)
         await bot.send_message(query.from_user.id, text, reply_markup=markup, parse_mode="HTML")
 
+    @user.callback_query(F.data.regexp(r"^job:[a-z]+:\d{1,18}$"))
+    async def job_action(query: CallbackQuery, bot: Bot, db: Database, settings: Settings, taxonomy: Taxonomy):
+        """Buttons under a job. Only the buttons change, so the ad itself stays readable."""
+        uid = query.from_user.id
+        _, action, raw_id = query.data.split(":")
+        job_id = int(raw_id)
+        job = await db.received_job(uid, job_id)
+        if job is None or action == "open" and job["status"] != "published":
+            await ack(query, "الوظيفة دي مش متاحة دلوقتي.", alert=True)
+            return
+        if action == "open":
+            await ack(query)
+            await bot.send_message(
+                uid, job_message(job, job["topics"], taxonomy), parse_mode="HTML",
+                reply_markup=job_buttons(job, job["saved"]), link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+        elif action == "save":
+            await db.toggle_saved(uid, job_id)
+            saved = not job["saved"]
+            await ack(query, "⭐ اتحفظت. هتلاقيها في «المحفوظة»" if saved else "اتشالت من المحفوظة")
+            await set_buttons(query, job_buttons(job, saved))
+        elif action == "report":
+            await ack(query)
+            await set_buttons(query, report_buttons(job_id))
+        elif action in REPORT_REASONS:
+            held = await db.report(uid, job_id, action, settings.report_limit)
+            if action == "topic":
+                note = "شكرًا، ده بيساعدنا نحسّن التصنيف. لو بيتكرر راجع «تعديل تخصصاتي»."
+            else:
+                note = "شكرًا، بلاغك وصل. لو كتر الإبلاغ عن الإعلان هنوقفه ونراجعه."
+            await ack(query, note, alert=True)
+            await set_buttons(query, job_buttons(job, job["saved"]))
+            if held:
+                await tell_admins(bot, settings, "🚩 إعلان اتوقف بسبب بلاغات المشتركين، ومحتاج قرارك: /review")
+        else:
+            await ack(query)
+            await set_buttons(query, job_buttons(job, job["saved"]))
+
     @user.callback_query()
     async def menu(query: CallbackQuery, bot: Bot, db: Database, settings: Settings, taxonomy: Taxonomy):
         uid = query.from_user.id
@@ -158,9 +210,17 @@ def build_router() -> Router:
         elif action in ("clear", "cleared"):
             await db.change_topics(uid, lambda old: set())
             view = await ui.mine_screen(uid, 0, db, taxonomy)
-        elif action in ("set", "gen", "stop"):
+        elif action == "saved":
+            view = await ui.saved_screen(uid, int(arg) if arg.isdecimal() else 0, db)
+        elif action == "pl":
+            if arg == "all" or arg in PLACES.names:
+                await db.set_places(uid, None if arg == "all" else arg)
+            view = await ui.places_screen(uid, db)
+        elif action in ("set", "gen", "quiet", "stop"):
             if action == "gen":
                 await db.toggle_general(uid)
+            elif action == "quiet":
+                await db.toggle_quiet(uid)
             elif action == "stop":
                 await db.deactivate(uid)
                 note = "⏸ الوظايف اتوقفت"

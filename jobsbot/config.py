@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     send_workers: int = Field(5, ge=1, le=20)
     job_ttl_days: int = Field(3, ge=1)
     duplicate_window_days: int = Field(14, ge=1)
+    report_limit: int = Field(3, ge=1)  # reports that hold an ad until an admin looks
     web_interval: int = Field(180, ge=60)  # seconds between reads of the public channel page
 
     @field_validator("admin_ids", mode="before")

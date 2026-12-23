@@ -319,7 +319,7 @@ async def test_every_reachable_button_works(feed, make, tg, db, taxonomy):
     seen, queue = set(), list(pressed(tg.last_view()))
     while queue:
         data = queue.pop()
-        if data in seen or data.startswith(("t:", "w:", "x:")) or data in ("delete", "cleared"):
+        if data in seen or data.startswith(("t:", "w:", "x:", "pl:")) or data in ("delete", "cleared"):
             continue
         seen.add(data)
         before = len(tg.calls)
@@ -370,7 +370,8 @@ async def test_first_time_journey(feed, make, tg, db):
 
 async def test_fixed_keyboard_is_not_taken_for_a_search(feed, make, tg):
     await subscribe(feed, make, 1, R)
-    for text, expected in [(ui.LATEST, "وظايف"), (ui.MINE, "تخصصاتي"), (ui.ADD, "الخطوة 1"), (ui.SETTINGS, "الإعدادات")]:
+    for text, expected in [(ui.LATEST, "وظايف"), (ui.MINE, "تخصصاتي"), (ui.ADD, "الخطوة 1"), (ui.SETTINGS, "الإعدادات"),
+                           (ui.SAVED, "المحفوظة"), (ui.PLACE, "المحافظات")]:
         await feed(make.text(1, text))
         assert expected in tg.last_view().text and "نتايج" not in tg.last_view().text
 
@@ -428,6 +429,92 @@ async def test_import_old_subscribers(db, taxonomy):
     assert await db.topics(11) == {"f9.s3", R, "f59", "f53.s3"}
     assert (await db.user(12))["state"] == "stopped" and "NOT moved" in report[1] and "skipped" in report[2]
     assert "already" in (await import_state(state, db, taxonomy))[0]
+
+
+# ---- places, saved jobs, reports, quiet hours ----
+
+async def test_governorate_filter(feed, make, post, db, sender, tg):
+    for user, place in [(1, "pl:cairo"), (2, "pl:alex"), (3, "pl:all")]:
+        await subscribe(feed, make, user, R)
+        await feed(make.press(user, place))
+    await post("مطلوب React Developer\nالمعادي\nhr@a.com")
+    await post("مطلوب React Developer خبرة\nhr@b.com")
+    await post("مطلوب React Developer من البيت\nشغل من البيت\nبالمعادي\nhr@c.com")
+    await drain(db, sender)
+    assert [len(jobs(tg, u)) for u in (1, 2, 3)] == [3, 2, 3]
+    assert "📍 القاهرة" in jobs(tg, 1)[0]
+    await feed(make.press(2, "latest"))
+    await drain(db, sender)
+    assert len(jobs(tg, 2)) == 2  # "latest" respects the place too
+    await feed(make.press(2, "pl:cairo"), make.press(2, "pl:alex"))
+    assert (await db.user(2))["places"] == ["cairo"]
+    await feed(make.press(2, "pl:all"), make.press(2, "pl:nowhere"))
+    assert (await db.user(2))["places"] == []
+
+
+async def received(feed, make, post, db, sender, *users, ad=REACT.format(1)):
+    for user in users:
+        await subscribe(feed, make, user, R)
+    await post(ad)
+    await drain(db, sender)
+    return await db.pool.fetchval("SELECT max(id) FROM jobs")
+
+
+async def test_saved_jobs(feed, make, post, db, sender, tg):
+    job = await received(feed, make, post, db, sender, 1)
+    await feed(make.press(1, f"job:save:{job}"))
+    assert "اتحفظت" in tg.alerts()[-1]
+    await feed(make.press(1, "saved"))
+    assert f"job:open:{job}" in pressed(tg.last_view())
+    await feed(make.press(1, f"job:open:{job}"))
+    assert "hr@acme.com" in tg.last_view().text and pressed(tg.last_view())[f"job:save:{job}"] == "⭐ محفوظة"
+    await feed(make.press(1, f"job:save:{job}"))
+    assert await db.saved(1) == []
+    await feed(make.text(2, "/start"), make.press(2, f"job:open:{job}"), make.press(2, f"job:save:{job}"))
+    assert await db.saved(2) == [] and jobs(tg, 2) == []  # never received it
+
+
+async def test_reports_hold_an_ad_until_an_admin_decides(feed, make, post, db, sender, tg):
+    job = await received(feed, make, post, db, sender, 1, 2, 3, 4)
+    await db.toggle_saved(1, job)
+    status = lambda: db.pool.fetchval("SELECT status FROM jobs WHERE id = $1", job)
+    await feed(make.press(1, f"job:scam:{job}"), make.press(1, f"job:closed:{job}"), make.press(4, f"job:topic:{job}"),
+               make.press(2, f"job:scam:{job}"))
+    assert await status() == "published"  # one user counts once; "not my field" does not count
+    await db.pool.execute("UPDATE deliveries SET status = 'pending' WHERE user_id = 4")
+    await feed(make.press(3, f"job:scam:{job}"))
+    assert await status() == "review" and "/review" in tg.sent(ADMIN)[-1]
+    before = len(jobs(tg, 4))
+    await drain(db, sender)
+    assert len(jobs(tg, 4)) == before and await db.saved(1) == []  # on hold
+    await feed(make.text(ADMIN, "/review"))
+    assert "بلّغوا" in tg.last_view().text and "نصب أو بيطلب فلوس: 2" in tg.last_view().text
+    await feed(make.press(ADMIN, f"r:ok:{job}"))
+    await drain(db, sender)
+    assert len(jobs(tg, 4)) == before + 1 and [len(jobs(tg, u)) for u in (1, 2, 3)] == [1, 1, 1]
+    await feed(make.press(4, f"job:scam:{job}"))
+    assert await status() == "published"  # an admin already cleared it
+
+
+@pytest.mark.parametrize("night", [True, False])
+async def test_quiet_hours(feed, make, post, db, sender, tg, monkeypatch, night):
+    monkeypatch.setattr("jobsbot.db.QUIET_NOW", str(night).lower())
+    for user in (1, 2):
+        await subscribe(feed, make, user, R)
+    await feed(make.press(1, "quiet"))
+    await post(REACT.format(1))
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == (0 if night else 1) and len(jobs(tg, 2)) == 1
+    await feed(make.press(1, "latest"))  # asking for jobs beats quiet hours
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 1
+
+
+async def test_quiet_hours_boundaries(db):
+    from jobsbot.db import QUIET_NOW
+    for clock, quiet in [("22:59", False), ("23:00", True), ("03:00", True), ("07:59", True), ("08:00", False)]:
+        sql = QUIET_NOW.replace("now()", f"(timestamp '2026-07-01 {clock}' AT TIME ZONE 'Africa/Cairo')")
+        assert await db.pool.fetchval(f"SELECT {sql}") is quiet, clock
 
 
 async def test_choices_move_when_specialties_merge(feed, make, post, db, sender, tg, taxonomy):

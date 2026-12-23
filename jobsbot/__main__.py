@@ -69,6 +69,8 @@ async def main() -> None:
         lost = asyncio.Event()
         guard.add_termination_listener(lambda _: lost.set())
         await db.migrate()
+        if moved := await db.apply_merges(taxonomy):
+            log.info("moved the choices of %s users to merged specialties", moved)
 
         dp = Dispatcher(db=db, settings=settings, taxonomy=taxonomy)
         dp.include_router(build_router())

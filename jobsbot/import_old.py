@@ -23,12 +23,12 @@ def choices(sub: dict, taxonomy: Taxonomy) -> tuple[set[str], list[str]]:
             wanted = taxonomy.classify(x.get("label") or "")
         else:
             wanted = {new_key(c) for c in x.get("specs") or [x["field"]]}
+        wanted = {taxonomy.merged.get(k, k) for k in wanted}
         known = {k for k in wanted if k in taxonomy.by_key}
         if not known or known != wanted:
             lost.append(x.get("label") or x.get("field_label") or x.get("field"))
         keys |= known
-    # An item covered by a wider choice is redundant.
-    return {k for k in keys if not any(k.startswith(o + ".") for o in keys)}, lost
+    return taxonomy.modernize(keys), lost
 
 
 async def import_state(state: dict, db: Database, taxonomy: Taxonomy) -> list[str]:

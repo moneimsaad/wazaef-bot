@@ -6,8 +6,8 @@ from jobsbot.textnorm import broken_rule, extract_contacts, fingerprint
 
 @pytest.mark.parametrize("text, expected", [
     ("مطلوب React Developer\nخبرة سنتين", {"برمجة › React"}),
-    ("مطلوب محاسبين تكاليف", {"محاسبة › تكاليف", "محاسبة › محاسب تكاليف"}),
-    ("مطلوب محاسبة حديثة التخرج\nhr@acme.com", {"محاسبة › عامة", "محاسبة › محاسب عام"}),
+    ("مطلوب محاسبين تكاليف", {"محاسبة › محاسب تكاليف"}),
+    ("مطلوب محاسبة حديثة التخرج\nhr@acme.com", {"محاسبة › محاسب عام"}),
     ("مطلوب أفراد أمن إداري بمقر إداري", {"أمن وحراسة › أمن منشآت"}),
     ("مطلوب سائقين لشركة بالثامن من أكتوبر", {"سائقين وتوصيل"}),
     ("مطلوب مهندسين", {"هندسة"}),
@@ -36,9 +36,28 @@ def test_title_wins_but_details_refine_it(taxonomy):
     assert taxonomy.classify("مطلوب مهندسين\nالقاهرة\nمجزي\nمهندس مدني خبرة، والتنسيق مع محاسب") == {"f75.s1"}
 
 
-def test_tree_is_the_old_one(taxonomy):
-    levels = [k.count(".") for k in taxonomy.by_key]
+def test_nothing_from_the_old_tree_is_lost(taxonomy):
+    levels = [k.count(".") for k in [*taxonomy.by_key, *taxonomy.merged]]
     assert [levels.count(i) for i in range(3)] == [77, 399, 123]
+
+
+def test_names_do_not_repeat_inside_a_list(taxonomy):
+    for node in taxonomy.by_key.values():
+        names = [c.name for c in node.children]
+        assert len(names) == len(set(names)), node.name
+
+
+def test_modernize(taxonomy):
+    assert taxonomy.modernize({"f58.s1", "f58.s7", "f59"}) == {"f58.s7", "f59"}
+    assert taxonomy.modernize({"f28.s1", "f28.s6"}) == {"f28.s6"}  # the wider choice covers it
+
+
+@pytest.mark.parametrize("ad, choice", [
+    ("مصور", "f25.s6.c1"), ("تصوير فيديو", "f25.s6.c2"), ("صيدلي مستشفى", "f46.s6.c2"), ("ريكروتمنت", "f71.s1"),
+    ("بيع تليفوني", "f27.s1"), ("مندوب جملة", "f57.s3"), ("مندوب جملة", "f57.s1"), ("دعم فني للعملاء", "f33.s3"),
+])
+def test_merged_specialties_keep_their_ads(taxonomy, ad, choice):
+    assert any(k == choice or choice.startswith(k + ".") or k.startswith(choice + ".") for k in taxonomy.classify(ad))
 
 
 def test_toggle(taxonomy):

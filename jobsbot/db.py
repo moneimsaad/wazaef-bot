@@ -6,6 +6,8 @@ from pathlib import Path
 
 import asyncpg
 
+from .taxonomy import Taxonomy
+
 INSTANCE_LOCK = 7_301_001
 MIGRATION_LOCK = 7_301_002
 INGEST_LOCK = 7_301_003
@@ -107,6 +109,21 @@ class Database:
                 "DELETE FROM user_topics WHERE user_id = $1 AND topic = ANY($2)", user_id, list(old - new)
             )
             await con.execute("INSERT INTO user_topics SELECT $1, unnest($2::text[])", user_id, list(new - old))
+
+    async def apply_merges(self, taxonomy: Taxonomy) -> int:
+        """Move stored choices and job topics off specialties that merged.yaml retired."""
+        old = list(taxonomy.merged)
+        users = await self.pool.fetch("SELECT DISTINCT user_id FROM user_topics WHERE topic = ANY($1)", old)
+        for r in users:
+            await self.change_topics(r["user_id"], taxonomy.modernize)
+        async with self.pool.acquire() as con, con.transaction():
+            await con.execute(
+                """INSERT INTO job_topics SELECT jt.job_id, m.new FROM job_topics jt
+                   JOIN unnest($1::text[], $2::text[]) AS m(old, new) ON m.old = jt.topic
+                   ON CONFLICT DO NOTHING""", old, list(taxonomy.merged.values())
+            )
+            await con.execute("DELETE FROM job_topics WHERE topic = ANY($1)", old)
+        return len(users)
 
     # ---- jobs ----
 

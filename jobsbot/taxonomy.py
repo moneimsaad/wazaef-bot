@@ -51,13 +51,17 @@ class Sector:
 
 
 class Taxonomy:
-    def __init__(self, tree: dict, keywords: dict, sectors: dict):
+    def __init__(self, tree: dict, keywords: dict, sectors: dict, merged: dict | None = None):
         self.domains: list[Node] = []
         self.by_key: dict[str, Node] = {}
         self._paths: dict[str, str] = {}
         for key, d in tree.items():
             self.domains.append(self._node(key, d["name"], d["name"], d.get("specialties"), d.get("short")))
         self._compile(keywords)
+        self.merged = merged or {}
+        for old, new in self.merged.items():
+            if old in self.by_key or new not in self.by_key:
+                raise ValueError(f"merged.yaml: {old} must be gone from the tree and {new} must be in it")
         listed = [k for s in sectors.values() for k in s["domains"]]
         if sorted(listed) != sorted(tree):
             wrong = set(listed) ^ set(tree) or {k for k in listed if listed.count(k) > 1}
@@ -69,7 +73,7 @@ class Taxonomy:
     def load(cls) -> "Taxonomy":
         def read(name):
             return yaml.safe_load((_HERE / name).read_text(encoding="utf-8"))
-        return cls(read("taxonomy.yaml"), read("keywords.yaml"), read("sectors.yaml"))
+        return cls(read("taxonomy.yaml"), read("keywords.yaml"), read("sectors.yaml"), read("merged.yaml"))
 
     def _node(self, key, name, path, children, short=None) -> Node:
         if not re.fullmatch(r"f\d+(\.s\d+(\.c\d+)?)?", key):
@@ -123,6 +127,11 @@ class Taxonomy:
             return key
         up = parent(key)
         return f"{self.domain(key).short} › {node.name}" if up else node.name
+
+    def modernize(self, selected: set[str]) -> set[str]:
+        """A stored selection with merged specialties replaced by the ones that remain."""
+        keys = {self.merged.get(k, k) for k in selected}
+        return {k for k in keys if not any(k.startswith(o + ".") for o in keys)}
 
     def toggle(self, selected: set[str], key: str) -> set[str]:
         """Selection after pressing `key`. An item and its ancestor are never both stored."""

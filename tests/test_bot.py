@@ -430,6 +430,20 @@ async def test_import_old_subscribers(db, taxonomy):
     assert "already" in (await import_state(state, db, taxonomy))[0]
 
 
+async def test_choices_move_when_specialties_merge(feed, make, post, db, sender, tg, taxonomy):
+    await subscribe(feed, make, 1)
+    await db.change_topics(1, lambda _: {"f58.s1", "f58.s7", "f71.s7"})
+    await post("مطلوب محاسب\nhr@acme.com")
+    await db.pool.execute("UPDATE job_topics SET topic = 'f58.s1'")
+    assert await db.apply_merges(taxonomy) == 1
+    assert await db.topics(1) == {"f58.s7", "f71.s1"}
+    assert await db.job_topics(1) == {"f58.s7"}
+    assert await db.apply_merges(taxonomy) == 0  # safe on every start
+    assert (await import_state({"subscribers": {"7": {"active": True, "subs": [
+        {"field": "f58", "specs": ["f58s1", "f58s4"]}]}}}, db, taxonomy)) == ["7: 2 choices"]
+    assert await db.topics(7) == {"f58.s7", "f58.s8"}
+
+
 # ---- public page ----
 
 def page(*posts):

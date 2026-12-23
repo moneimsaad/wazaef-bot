@@ -7,8 +7,8 @@ import asyncpg
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, EditMessageText, GetUpdates, SendMessage
-from aiogram.types import Chat, Message, Update
+from aiogram.methods import AnswerCallbackQuery, CopyMessage, EditMessageText, GetMe, GetUpdates, SendMessage
+from aiogram.types import Chat, Message, Update, User
 
 from jobsbot.config import Settings
 from jobsbot.db import Database
@@ -36,7 +36,9 @@ class FakeTelegram(BaseSession):
         if isinstance(method, GetUpdates):
             self.offsets.append(method.offset)
             return [u for u in self.updates if method.offset is None or u.update_id >= method.offset]
-        if self.errors and isinstance(method, SendMessage):
+        if isinstance(method, GetMe):
+            return User(id=1, is_bot=True, first_name="B", username="TestBot")
+        if self.errors and isinstance(method, (SendMessage, CopyMessage)):
             error = self.errors.pop(0)
             if error:
                 raise error(method)
@@ -108,6 +110,8 @@ class Factory:
     def _message(self, chat, user=None, **extra):
         self.n += 1
         raw = {"message_id": self.n, "date": int(time.time()), "chat": chat, **extra}
+        if "reply_to" in raw:
+            raw["reply_to_message"] = {"message_id": raw.pop("reply_to"), "date": 1, "chat": chat, "text": "x"}
         if user:
             raw["from"] = {"id": user, "is_bot": False, "first_name": "U"}
         return raw

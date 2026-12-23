@@ -62,6 +62,14 @@ def parse_page(html: str) -> list[dict]:
     return page.posts
 
 
+async def fetch_page(session: aiohttp.ClientSession, name: str, before: int | None = None) -> str:
+    params = {"before": before} if before else {}
+    async with session.get(f"https://t.me/s/{name}", params=params, allow_redirects=False) as response:
+        if response.status != 200:
+            raise RuntimeError(f"HTTP {response.status}: is the channel public, with its web preview on?")
+        return await response.text()
+
+
 class WebReader:
     def __init__(self, bot: Bot, db: Database, settings: Settings, taxonomy: Taxonomy, tell_admins):
         self.bot, self.db, self.settings, self.taxonomy = bot, db, settings, taxonomy
@@ -86,11 +94,7 @@ class WebReader:
             await asyncio.sleep(self.settings.web_interval)
 
     async def fetch(self, session: aiohttp.ClientSession, name: str, before: int | None) -> str:
-        params = {"before": before} if before else {}
-        async with session.get(f"https://t.me/s/{name}", params=params, allow_redirects=False) as response:
-            if response.status != 200:
-                raise RuntimeError(f"HTTP {response.status}: is the channel public, with its web preview on?")
-            return await response.text()
+        return await fetch_page(session, name, before)
 
     async def read(self, name: str, chat_id: int) -> None:
         """Store everything after the cursor; it moves only once all of it is stored."""

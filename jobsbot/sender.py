@@ -17,9 +17,11 @@ from aiogram.types import LinkPreviewOptions
 from .db import Database
 from .render import job_buttons, job_message
 from .taxonomy import Taxonomy
+from .telegram import bot_name
 
 log = logging.getLogger(__name__)
 MAX_UNEXPECTED_ATTEMPTS = 5
+MAX_BROADCAST_ATTEMPTS = 10
 
 
 class RateLimiter:
@@ -61,45 +63,60 @@ class Sender:
         """Send one due delivery. False when nothing is due."""
         # Wait first: claiming before a long 429 pause would let the lease run out.
         await self.limiter.wait()
-        item = await self.db.claim()
+        item = await self.db.claim() or await self.db.claim_broadcast()
         if item is None:
             return False
-        user_id, job_id, attempts = item["user_id"], item["job_id"], item["attempts"]
+        is_job = "job_id" in item.keys()
+        name = f"job {item['job_id']}" if is_job else f"broadcast {item['broadcast_id']}"
+        attempts = item["attempts"]
         try:
-            await self.bot.send_message(
-                user_id,
-                job_message(item, item["topics"], self.taxonomy),
-                parse_mode="HTML",
-                reply_markup=job_buttons(item),
-                link_preview_options=LinkPreviewOptions(is_disabled=True),
-            )
+            await (self._send_job(item) if is_job else self._send_broadcast(item))
         except TelegramRetryAfter as e:
             self.limiter.pause(e.retry_after + 1)
-            await self.db.retry_later(user_id, job_id, e.retry_after + 1, str(e))
+            await self.db.retry_later(item, e.retry_after + 1, str(e))
         except TelegramUnauthorizedError as e:
-            await self.db.retry_later(user_id, job_id, 5, str(e))
+            await self.db.retry_later(item, 5, str(e))
             raise
         except (TelegramForbiddenError, TelegramNotFound) as e:
-            await self._unreachable(user_id, job_id, e)
+            await self._unreachable(item, e)
         except TelegramBadRequest as e:
-            if "chat not found" in str(e).lower():
-                await self._unreachable(user_id, job_id, e)
+            if "message to copy not found" in str(e).lower():
+                log.error("%s: the admin deleted the message", name)
+                await self.db.mark_failed(item, str(e))
+                await self.db.stop_broadcast(item["broadcast_id"])
+            elif "chat not found" in str(e).lower():
+                await self._unreachable(item, e)
             else:
-                log.error("job %s refused by Telegram: %s", job_id, e)
-                await self.db.mark_failed(user_id, job_id, str(e))
+                log.error("%s refused by Telegram: %s", name, e)
+                await self.db.mark_failed(item, str(e))
         except (TelegramNetworkError, TelegramServerError) as e:
-            # Keeps trying until the job itself expires (JOB_TTL_DAYS).
-            await self.db.retry_later(user_id, job_id, min(5 * 2 ** min(attempts, 8), 900), str(e))
-        except Exception as e:
-            log.exception("unexpected error sending job %s", job_id)
-            if attempts >= MAX_UNEXPECTED_ATTEMPTS:
-                await self.db.mark_failed(user_id, job_id, repr(e))
+            # A job keeps trying until it expires (JOB_TTL_DAYS); a broadcast has no expiry.
+            if not is_job and attempts >= MAX_BROADCAST_ATTEMPTS:
+                await self.db.mark_failed(item, str(e))
             else:
-                await self.db.retry_later(user_id, job_id, 30 * attempts, repr(e))
+                await self.db.retry_later(item, min(5 * 2 ** min(attempts, 8), 900), str(e))
+        except Exception as e:
+            log.exception("unexpected error sending %s", name)
+            if attempts >= MAX_UNEXPECTED_ATTEMPTS:
+                await self.db.mark_failed(item, repr(e))
+            else:
+                await self.db.retry_later(item, 30 * attempts, repr(e))
         else:
-            await self.db.mark_sent(user_id, job_id)
+            await self.db.mark_sent(item)
         return True
 
-    async def _unreachable(self, user_id: int, job_id: int, error: Exception) -> None:
-        await self.db.mark_failed(user_id, job_id, str(error))
-        await self.db.deactivate(user_id, "blocked")
+    async def _send_job(self, item) -> None:
+        await self.bot.send_message(
+            item["user_id"],
+            job_message(item, item["topics"], self.taxonomy),
+            parse_mode="HTML",
+            reply_markup=job_buttons(item, await bot_name(self.bot)),
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+
+    async def _send_broadcast(self, item) -> None:
+        await self.bot.copy_message(item["user_id"], item["from_chat_id"], item["message_id"])
+
+    async def _unreachable(self, item, error: Exception) -> None:
+        await self.db.mark_failed(item, str(error))
+        await self.db.deactivate(item["user_id"], "blocked")

@@ -1,6 +1,8 @@
 """Connects commands, typed text and buttons to the screens."""
+import re
+
 from aiogram import Bot, F, Router
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import BotCommand, CallbackQuery, LinkPreviewOptions, Message, ReplyKeyboardRemove
 
 from . import screens as ui
@@ -10,7 +12,7 @@ from .db import Database
 from .places import PLACES
 from .render import REPORT_REASONS, job_buttons, job_message, report_buttons
 from .taxonomy import Taxonomy, parent
-from .telegram import ack, set_buttons, show, tell_admins
+from .telegram import ack, bot_name, set_buttons, show, tell_admins
 
 COMMANDS = [
     BotCommand(command="start", description="الرئيسية"),
@@ -41,6 +43,14 @@ async def send_latest(user_id: int, db: Database, settings: Settings) -> tuple[s
     return f"📬 هتوصلك {ui.jobs_count(count)} حالًا", True
 
 
+async def send_job(bot: Bot, user_id: int, job, taxonomy: Taxonomy, saved: bool = False, note: str = "") -> None:
+    await bot.send_message(
+        user_id, job_message(job, job["topics"], taxonomy) + note, parse_mode="HTML",
+        reply_markup=job_buttons(job, await bot_name(bot), saved),
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
+
+
 def build_router() -> Router:
     router = Router()
     router.include_router(build_admin_router())
@@ -50,8 +60,27 @@ def build_router() -> Router:
     # ---- commands and the fixed keyboard ----
 
     @user.message(CommandStart())
-    async def start(message: Message, db: Database, taxonomy: Taxonomy):
-        uid = message.from_user.id
+    async def start(message: Message, command: CommandObject, bot: Bot, db: Database, settings: Settings,
+                    taxonomy: Taxonomy):
+        uid, payload = message.from_user.id, command.args or ""
+        shared = re.fullmatch(r"job_(\d{1,18})", payload)
+        source = "share" if shared else payload.lower() if re.fullmatch(r"[\w-]{1,32}", payload, re.ASCII) else None
+        await db.register(uid, source)
+        if shared:
+            # Opening a friend's link must not restart jobs the user paused.
+            if (await db.user(uid))["state"] == "blocked":
+                await db.activate(uid)
+            await message.answer("وظايف مصر 🇪🇬", reply_markup=ui.MAIN_KEYBOARD)
+            if job := await db.public_job(int(shared[1])):
+                old = job["days"] >= settings.job_ttl_days
+                note = f"\n\n⏳ <i>نزلت من {job['days']} يوم، اتأكد إنها لسه متاحة.</i>" if old else ""
+                await send_job(bot, uid, job, taxonomy, note=note)
+                await db.mark_opened(uid, job["job_id"])
+            else:
+                await message.answer("الوظيفة دي مش متاحة دلوقتي.")
+            if not await db.topics(uid):
+                await reply(message, await ui.home(uid, message.from_user.first_name, db, taxonomy))
+            return
         await db.activate(uid)
         # One message cannot carry both the fixed keyboard and inline buttons.
         await message.answer("وظايف مصر 🇪🇬", reply_markup=ui.MAIN_KEYBOARD)
@@ -151,33 +180,31 @@ def build_router() -> Router:
         if job is None or action == "open" and job["status"] != "published":
             await ack(query, "الوظيفة دي مش متاحة دلوقتي.", alert=True)
             return
+        username = await bot_name(bot)
         if action == "open":
             await ack(query)
-            await bot.send_message(
-                uid, job_message(job, job["topics"], taxonomy), parse_mode="HTML",
-                reply_markup=job_buttons(job, job["saved"]), link_preview_options=LinkPreviewOptions(is_disabled=True),
-            )
+            await send_job(bot, uid, job, taxonomy, job["saved"])
         elif action == "save":
             await db.toggle_saved(uid, job_id)
             saved = not job["saved"]
             await ack(query, "⭐ اتحفظت. هتلاقيها في «المحفوظة»" if saved else "اتشالت من المحفوظة")
-            await set_buttons(query, job_buttons(job, saved))
+            await set_buttons(query, job_buttons(job, username, saved))
         elif action == "report":
             await ack(query)
             await set_buttons(query, report_buttons(job_id))
         elif action in REPORT_REASONS:
             held = await db.report(uid, job_id, action, settings.report_limit)
             if action == "topic":
-                note = "شكرًا، ده بيساعدنا نحسّن التصنيف. لو بيتكرر راجع «تعديل تخصصاتي»."
+                note = "شكرًا، ده بيساعدنا نحسّن التصنيف. لو بيتكرر راجع «تخصصاتي»."
             else:
                 note = "شكرًا، بلاغك وصل. لو كتر الإبلاغ عن الإعلان هنوقفه ونراجعه."
             await ack(query, note, alert=True)
-            await set_buttons(query, job_buttons(job, job["saved"]))
+            await set_buttons(query, job_buttons(job, username, job["saved"]))
             if held:
                 await tell_admins(bot, settings, "🚩 إعلان اتوقف بسبب بلاغات المشتركين، ومحتاج قرارك: /review")
         else:
             await ack(query)
-            await set_buttons(query, job_buttons(job, job["saved"]))
+            await set_buttons(query, job_buttons(job, username, job["saved"]))
 
     @user.callback_query()
     async def menu(query: CallbackQuery, bot: Bot, db: Database, settings: Settings, taxonomy: Taxonomy):

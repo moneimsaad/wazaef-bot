@@ -2,12 +2,13 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from aiogram.methods import SendMessage
+from aiogram.methods import CopyMessage, SendMessage
 from aiogram.exceptions import (
-    TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramUnauthorizedError,
+    TelegramBadRequest, TelegramConflictError, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramUnauthorizedError,
 )
 
 from jobsbot import screens as ui
+from jobsbot.check import run_checks
 from jobsbot.import_old import import_state
 from jobsbot.ingest import ingest_channel_post
 from jobsbot.polling import Poller
@@ -39,11 +40,20 @@ def post(db, settings, taxonomy, make):
     return go
 
 
+def TelegramNetworkErrorOnce(method):
+    return TelegramNetworkError(method, "timeout")
+
+
+def forbidden(method):
+    return TelegramForbiddenError(method, "blocked")
+
+
 async def drain(db, sender):
     """Send everything pending, skipping the waits between messages."""
     for _ in range(300):
         await db.pool.execute("UPDATE users SET next_send_at = now()")
-        await db.pool.execute("UPDATE deliveries SET next_attempt_at = now() WHERE status = 'pending'")
+        for table in ("deliveries", "broadcast_deliveries"):
+            await db.pool.execute(f"UPDATE {table} SET next_attempt_at = now() WHERE status = 'pending'")
         sender.limiter.next_at = 0
         if not await sender.step():
             return
@@ -515,6 +525,128 @@ async def test_quiet_hours_boundaries(db):
     for clock, quiet in [("22:59", False), ("23:00", True), ("03:00", True), ("07:59", True), ("08:00", False)]:
         sql = QUIET_NOW.replace("now()", f"(timestamp '2026-07-01 {clock}' AT TIME ZONE 'Africa/Cairo')")
         assert await db.pool.fetchval(f"SELECT {sql}") is quiet, clock
+
+
+# ---- shared links, broadcasts, checks ----
+
+async def test_shared_job_opens_for_a_new_person(feed, make, post, db, sender, tg):
+    job = await received(feed, make, post, db, sender, 1)
+    share = [b.url for row in tg.last_view().reply_markup.inline_keyboard for b in row if b.text == "📤 شارك"][0]
+    assert share.startswith("https://t.me/share/url?url=https%3A%2F%2Ft.me%2FTestBot%3Fstart%3Djob_") and " " not in share
+    await feed(make.text(2, f"/start job_{job}"))
+    assert len(jobs(tg, 2)) == 1 and "أهلًا" in tg.last_view().text
+    await feed(make.press(2, f"job:save:{job}"))
+    assert len(await db.saved(2)) == 1
+    await feed(make.press(2, f"t:{R}"), make.press(2, "latest"))
+    await drain(db, sender)
+    assert len(jobs(tg, 2)) == 1  # not sent a second time
+    assert (await db.user(2))["source"] == "share"
+
+
+async def test_job_goes_out_when_the_bot_name_is_unknown(feed, make, post, db, sender, tg, bot):
+    async def broken():
+        raise RuntimeError("bad reply")
+    object.__setattr__(bot, "me", broken)
+    await received(feed, make, post, db, sender, 1)
+    assert len(jobs(tg, 1)) == 1 and await statuses(db) == ["sent"]
+
+
+async def test_shared_link_edge_cases(feed, make, post, db, sender, tg):
+    job = await received(feed, make, post, db, sender, 1)
+    await db.pool.execute("UPDATE jobs SET published_at = now() - interval '9 days'")
+    await subscribe(feed, make, 2, R)
+    await feed(make.text(2, "/stop"), make.text(2, f"/start job_{job}"))
+    assert "نزلت من 9 يوم" in tg.last_view().text and (await db.user(2))["state"] == "stopped"
+    await db.pool.execute("UPDATE jobs SET status = 'review', review_reason = 'reports'")
+    for payload in (job, 999, "9" * 18):
+        await feed(make.text(3, f"/start job_{payload}"))
+        assert "مش متاحة" in tg.sent(3)[-2] and jobs(tg, 3) == []
+
+
+async def test_sources_and_demand(feed, make, post, tg):
+    await feed(make.text(1, "/start Facebook"), make.text(1, "/start tiktok"), make.text(2, "/start"),
+               make.text(3, "/start <b>x"), make.press(1, f"t:{R}"), make.press(2, "t:f58.s7"))
+    await post(REACT.format(1))
+    await feed(make.text(ADMIN, "/stats"), make.press(ADMIN, "a:growth"))
+    text = tg.last_view().text
+    assert "facebook: 1" in text and "tiktok" not in text and "دخلوا مباشرة: 2" in text
+    assert "برمجة: 1 مشترك، 1 وظيفة" in text and "محاسبة: 1 مشترك، 0 وظيفة" in text
+
+
+async def test_broadcast_journey(feed, make, db, sender, tg):
+    for user in (1, 2, 3):
+        await feed(make.text(user, "/start"))
+    await feed(make.text(3, "/stop"), make.text(2, "/broadcast", reply_to=77), make.text(ADMIN, "/broadcast"))
+    assert await db.pool.fetchval("SELECT count(*) FROM broadcasts") == 0  # not an admin; nothing replied to
+    copies = lambda: sorted(c.chat_id for c in tg.calls if isinstance(c, CopyMessage))
+    await feed(make.text(ADMIN, "/broadcast", reply_to=77))
+    assert copies() == [ADMIN] and "<b>2</b>" in tg.last_view().text
+    await drain(db, sender)
+    assert copies() == [ADMIN]  # nothing goes out before the confirmation
+    await feed(make.press(2, "b:go:1"))
+    assert (await db.broadcast(1))["status"] == "draft"
+    await feed(make.press(ADMIN, "b:go:1"), make.press(ADMIN, "b:go:1"))
+    assert await db.finish_broadcasts() == []
+    tg.errors = [TelegramNetworkErrorOnce, forbidden]
+    await drain(db, sender)
+    assert len(copies()) == 2  # one user got it after a retry, the other blocked the bot
+    assert [(b["sent"], b["failed"]) for b in await db.finish_broadcasts()] == [(1, 1)]
+    assert await db.finish_broadcasts() == []
+
+
+async def test_broadcast_stops_and_waits_its_turn(feed, make, post, db, sender, tg, monkeypatch):
+    await subscribe(feed, make, 1, R)
+    await feed(make.text(ADMIN, "/broadcast", reply_to=77), make.press(ADMIN, "b:go:1"))
+    await post(REACT.format(1))
+    sender.limiter.next_at = 0
+    await sender.step()
+    assert len(jobs(tg, 1)) == 1 and (await db.broadcast(1))["sent"] == 0  # the job went first
+    monkeypatch.setattr("jobsbot.db.QUIET_NOW", "true")
+    await feed(make.press(1, "quiet"))
+    await drain(db, sender)
+    assert (await db.broadcast(1))["sent"] == 0
+    monkeypatch.setattr("jobsbot.db.QUIET_NOW", "false")
+    await feed(make.press(ADMIN, "b:stop:1"))
+    await drain(db, sender)
+    assert (await db.broadcast(1))["sent"] == 0 and "اتوقفت" in tg.last_view().text
+
+
+async def test_checks_name_the_problem(bot, settings, monkeypatch):
+    async def page(session, name, before=None):
+        return ('<div data-post="jobs_eg/1"><div class="tgme_widget_message_text">x</div>'
+                f'<time datetime="{datetime.now(timezone.utc).isoformat()}"></time></div>')
+
+    class Member:
+        status = "administrator"
+
+    async def member(chat, user):
+        if chat == "@jobs_eg":
+            raise TelegramForbiddenError(None, "bot is not a member")
+        return Member
+    monkeypatch.setattr("jobsbot.check.fetch_page", page)
+    object.__setattr__(bot, "get_chat_member", member)
+    results = await run_checks(bot, settings)
+    assert [ok for ok, _ in results] == [True, True, True, True, False]
+    assert "@jobs_eg" in results[-1][1] and "TestBot" in results[0][1]
+
+
+async def test_second_program_on_the_token_is_reported_once():
+    told = []
+
+    async def tell():
+        told.append(1)
+
+    class Busy:
+        n = 0
+
+        async def get_updates(self, **k):
+            self.n += 1
+            if self.n > 3:
+                raise TelegramUnauthorizedError(None, "end of test")
+            raise TelegramConflictError(None, "terminated by other getUpdates request")
+    with pytest.raises(TelegramUnauthorizedError):
+        await Poller(Busy(), None, None, retry=0, on_conflict=tell).run()
+    assert told == [1]
 
 
 async def test_choices_move_when_specialties_merge(feed, make, post, db, sender, tg, taxonomy):

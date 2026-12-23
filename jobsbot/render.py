@@ -1,5 +1,6 @@
 import re
 from html import escape
+from urllib.parse import quote
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -44,7 +45,14 @@ def whatsapp(contacts: list[str]) -> str | None:
     return None
 
 
-def job_buttons(job, saved: bool = False) -> InlineKeyboardMarkup:
+def share_link(job, username: str) -> str:
+    """Opens Telegram's chat picker with a link that shows this job in the bot."""
+    title = job["body"].strip().split("\n")[0].strip()[:100]
+    link = f"https://t.me/{username}?start=job_{job['job_id']}"
+    return f"https://t.me/share/url?url={quote(link, safe='')}&text={quote(f'💼 {title}', safe='')}"
+
+
+def job_buttons(job, username: str | None, saved: bool = False) -> InlineKeyboardMarkup:
     def act(text, data):
         return InlineKeyboardButton(text=text, callback_data=data)
 
@@ -57,7 +65,8 @@ def job_buttons(job, saved: bool = False) -> InlineKeyboardMarkup:
         row,
         [act("⭐ محفوظة" if saved else "☆ احفظها", f"job:save:{job['job_id']}"),
          act("🚩 بلّغ", f"job:report:{job['job_id']}")],
-        [act("🎯 تعديل تخصصاتي", "new:mine")],
+        ([InlineKeyboardButton(text="📤 شارك", url=share_link(job, username))] if username else [])
+        + [act("🎯 تخصصاتي", "new:mine")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=[r for r in rows if r])
 

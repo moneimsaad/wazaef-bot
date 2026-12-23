@@ -8,6 +8,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import BotCommandScopeChat
 
 from .admin import ADMIN_COMMANDS
+from .check import report, run_checks
 from .config import Settings
 from .db import INSTANCE_LOCK, Database
 from .handlers import COMMANDS, build_router
@@ -23,9 +24,20 @@ log = logging.getLogger("jobsbot")
 
 async def maintenance(bot: Bot, db: Database, settings: Settings) -> None:
     reported, tick = 0, 0
+    try:
+        await db.housekeeping(settings.job_ttl_days)  # a heartbeat before the slower checks
+        if problems := [r for r in await run_checks(bot, settings) if not r[0]]:
+            log.warning("start-up checks failed:\n%s", report(problems))
+            await tell_admins(bot, settings, f"⚠️ محتاج تراجع:\n{report(problems)}\n\nللفحص تاني: /check")
+    except Exception:
+        log.exception("start-up checks crashed")
     while True:
         try:
             await db.housekeeping(settings.job_ttl_days)
+            for b in await db.finish_broadcasts():
+                await tell_admins(
+                    bot, settings, f"📣 الرسالة الجماعية #{b['id']} خلصت: وصلت لـ {b['sent']}، وفشلت مع {b['failed']}."
+                )
             if tick % 30 == 0:
                 waiting = await db.review_count()
                 if waiting > reported:
@@ -85,9 +97,14 @@ async def main() -> None:
         async def on_post(message):
             await ingest_channel_post(message, db, settings, taxonomy)
 
+        async def on_conflict():
+            await tell_admins(
+                bot, settings, "🚨 فيه برنامج تاني شغال بنفس التوكن (غالبًا البوت القديم)، فالرسايل مش هتوصلني. اقفله."
+            )
+
         sender = Sender(bot, db, taxonomy, settings.send_rate)
         stop_wait, lost_wait = asyncio.create_task(stop.wait()), asyncio.create_task(lost.wait())
-        polling = asyncio.create_task(Poller(bot, dp, on_post).run())
+        polling = asyncio.create_task(Poller(bot, dp, on_post, on_conflict=on_conflict).run())
         workers = [asyncio.create_task(sender.run()) for _ in range(settings.send_workers)]
         upkeep = asyncio.create_task(maintenance(bot, db, settings))
         reader = asyncio.create_task(WebReader(bot, db, settings, taxonomy, tell_admins).run())

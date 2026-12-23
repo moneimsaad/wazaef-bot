@@ -90,11 +90,20 @@ class Database:
         await con.execute(
             "UPDATE deliveries SET status = 'cancelled' WHERE user_id = $1 AND status = 'pending'", user_id
         )
+        await con.execute(
+            "UPDATE broadcast_deliveries SET status = 'cancelled' WHERE user_id = $1 AND status = 'pending'", user_id
+        )
 
     async def user(self, user_id: int) -> asyncpg.Record:
         """The user's row, created on first contact so any button or command works."""
         await self.pool.execute("INSERT INTO users (id) VALUES ($1) ON CONFLICT DO NOTHING", user_id)
         return await self.pool.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
+
+    async def register(self, user_id: int, source: str | None) -> None:
+        """Remember what brought a new user. Someone already known keeps their first source."""
+        await self.pool.execute(
+            "INSERT INTO users (id, source) VALUES ($1, $2) ON CONFLICT DO NOTHING", user_id, source
+        )
 
     async def delete_user(self, user_id: int) -> None:
         await self.pool.execute("DELETE FROM users WHERE id = $1", user_id)
@@ -231,6 +240,23 @@ class Database:
             user_id, job_id,
         )
 
+    async def public_job(self, job_id: int) -> asyncpg.Record | None:
+        """A published job opened from a shared link, by anyone."""
+        return await self.pool.fetchrow(
+            """SELECT j.id AS job_id, j.body, j.contacts, j.source_url, j.places,
+                      ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics,
+                      (extract(epoch FROM now() - j.published_at) / 86400)::int AS days
+               FROM jobs j WHERE j.id = $1 AND j.status = 'published'""", job_id
+        )
+
+    async def mark_opened(self, user_id: int, job_id: int) -> None:
+        """The user has this job now: its buttons work, and the queue does not send it again."""
+        await self.pool.execute(
+            """INSERT INTO deliveries (user_id, job_id, status, sent_at) VALUES ($1, $2, 'sent', now())
+               ON CONFLICT (user_id, job_id) DO UPDATE SET status = 'sent', sent_at = now()
+               WHERE deliveries.status NOT IN ('sent', 'sending')""", user_id, job_id
+        )
+
     async def toggle_saved(self, user_id: int, job_id: int) -> None:
         async with self.pool.acquire() as con, con.transaction():
             if not await con.fetchval(
@@ -335,34 +361,115 @@ class Database:
             float(LEASE_SECONDS),
         )
 
-    async def mark_sent(self, user_id: int, job_id: int) -> None:
-        await self.pool.execute(
-            """UPDATE deliveries SET status = 'sent', sent_at = now(), last_error = NULL
-               WHERE user_id = $1 AND job_id = $2""", user_id, job_id
+    async def claim_broadcast(self) -> asyncpg.Record | None:
+        """Take one due copy of a broadcast. Jobs go first, so this runs only when none is due."""
+        return await self.pool.fetchrow(
+            f"""WITH due AS (
+                   SELECT d.user_id, d.broadcast_id FROM broadcast_deliveries d
+                   JOIN users u ON u.id = d.user_id JOIN broadcasts b ON b.id = d.broadcast_id
+                   WHERE d.status = 'pending' AND d.next_attempt_at <= now() AND b.status = 'sending'
+                     AND NOT (u.quiet AND {QUIET_NOW}) AND u.state = 'active' AND u.next_send_at <= now()
+                   ORDER BY d.next_attempt_at LIMIT 1
+                   FOR UPDATE OF d, u SKIP LOCKED
+               ), slot AS (
+                   UPDATE users SET next_send_at = now() + interval '1.1 seconds'
+                   WHERE id = (SELECT user_id FROM due)
+               ), taken AS (
+                   UPDATE broadcast_deliveries d SET status = 'sending', attempts = attempts + 1,
+                          lease_until = now() + make_interval(secs => $1)
+                   FROM due WHERE d.user_id = due.user_id AND d.broadcast_id = due.broadcast_id
+                   RETURNING d.user_id, d.broadcast_id, d.attempts
+               )
+               SELECT t.*, b.from_chat_id, b.message_id FROM taken t JOIN broadcasts b ON b.id = t.broadcast_id""",
+            float(LEASE_SECONDS),
         )
 
-    async def retry_later(self, user_id: int, job_id: int, seconds: float, error: str) -> None:
+    @staticmethod
+    def _queue_of(item) -> tuple[str, str, int]:
+        """(table, id column, id) of a claimed item. Fixed names only, so they are safe inside SQL."""
+        if "broadcast_id" in item.keys():
+            return "broadcast_deliveries", "broadcast_id", item["broadcast_id"]
+        return "deliveries", "job_id", item["job_id"]
+
+    async def mark_sent(self, item) -> None:
+        table, column, key = self._queue_of(item)
+        await self.pool.execute(
+            f"""UPDATE {table} SET status = 'sent', sent_at = now(), last_error = NULL
+                WHERE user_id = $1 AND {column} = $2""", item["user_id"], key
+        )
+
+    async def retry_later(self, item, seconds: float, error: str) -> None:
         """Back to the queue, unless the user stopped or blocked the bot meanwhile."""
+        table, column, key = self._queue_of(item)
         await self.pool.execute(
-            """UPDATE deliveries d SET last_error = $4, next_attempt_at = now() + make_interval(secs => $3),
-                      status = CASE WHEN u.state = 'active' THEN 'pending' ELSE 'cancelled' END
-               FROM users u WHERE u.id = d.user_id AND d.user_id = $1 AND d.job_id = $2""",
-            user_id, job_id, float(seconds), error[:500],
+            f"""UPDATE {table} d SET last_error = $4, next_attempt_at = now() + make_interval(secs => $3),
+                       status = CASE WHEN u.state = 'active' THEN 'pending' ELSE 'cancelled' END
+                FROM users u WHERE u.id = d.user_id AND d.user_id = $1 AND d.{column} = $2""",
+            item["user_id"], key, float(seconds), error[:500],
         )
 
-    async def mark_failed(self, user_id: int, job_id: int, error: str) -> None:
+    async def mark_failed(self, item, error: str) -> None:
+        table, column, key = self._queue_of(item)
         await self.pool.execute(
-            "UPDATE deliveries SET status = 'failed', last_error = $3 WHERE user_id = $1 AND job_id = $2",
-            user_id, job_id, error[:500],
+            f"UPDATE {table} SET status = 'failed', last_error = $3 WHERE user_id = $1 AND {column} = $2",
+            item["user_id"], key, error[:500],
         )
+
+    # ---- messages to everyone ----
+
+    async def draft_broadcast(self, chat_id: int, message_id: int) -> int:
+        return await self.pool.fetchval(
+            "INSERT INTO broadcasts (from_chat_id, message_id) VALUES ($1, $2) RETURNING id", chat_id, message_id
+        )
+
+    async def start_broadcast(self, broadcast_id: int) -> bool:
+        """Queue a draft for every active user. False when it already started, so a double tap is harmless."""
+        async with self.pool.acquire() as con, con.transaction():
+            if not await con.fetchval(
+                "UPDATE broadcasts SET status = 'sending' WHERE id = $1 AND status = 'draft' RETURNING true", broadcast_id
+            ):
+                return False
+            await con.execute(
+                """INSERT INTO broadcast_deliveries (user_id, broadcast_id)
+                   SELECT id, $1 FROM users WHERE state = 'active'""", broadcast_id
+            )
+            return True
+
+    async def stop_broadcast(self, broadcast_id: int) -> None:
+        await self.pool.execute(
+            "UPDATE broadcasts SET status = 'stopped' WHERE id = $1 AND status IN ('draft', 'sending')", broadcast_id
+        )
+
+    async def broadcast(self, broadcast_id: int) -> asyncpg.Record | None:
+        return await self.pool.fetchrow(
+            """SELECT b.id, b.status, (SELECT count(*) FROM users WHERE state = 'active') AS audience,
+                      count(d.user_id) AS total,
+                      count(*) FILTER (WHERE d.status = 'sent') AS sent,
+                      count(*) FILTER (WHERE d.status = 'failed') AS failed
+               FROM broadcasts b LEFT JOIN broadcast_deliveries d ON d.broadcast_id = b.id
+               WHERE b.id = $1 GROUP BY b.id""", broadcast_id
+        )
+
+    async def finish_broadcasts(self) -> list[asyncpg.Record]:
+        """Close broadcasts with nothing left to send, and return them once."""
+        return await self.pool.fetch(
+            """UPDATE broadcasts b SET status = 'done' WHERE status = 'sending' AND NOT EXISTS (
+                   SELECT 1 FROM broadcast_deliveries WHERE broadcast_id = b.id AND status IN ('pending', 'sending'))
+               RETURNING id,
+                   (SELECT count(*) FROM broadcast_deliveries WHERE broadcast_id = b.id AND status = 'sent') AS sent,
+                   (SELECT count(*) FROM broadcast_deliveries WHERE broadcast_id = b.id AND status = 'failed') AS failed"""
+        )
+
+    # ---- upkeep and numbers ----
 
     async def housekeeping(self, ttl_days: int) -> None:
         async with self.pool.acquire() as con, con.transaction():
-            await con.execute(
-                """UPDATE deliveries d SET
-                       status = CASE WHEN u.state = 'active' THEN 'pending' ELSE 'cancelled' END
-                   FROM users u WHERE u.id = d.user_id AND d.status = 'sending' AND d.lease_until < now()"""
-            )
+            for table in ("deliveries", "broadcast_deliveries"):
+                await con.execute(
+                    f"""UPDATE {table} d SET
+                            status = CASE WHEN u.state = 'active' THEN 'pending' ELSE 'cancelled' END
+                        FROM users u WHERE u.id = d.user_id AND d.status = 'sending' AND d.lease_until < now()"""
+                )
             await con.execute(
                 """UPDATE deliveries d SET status = 'expired' FROM jobs j
                    WHERE j.id = d.job_id AND d.status = 'pending'
@@ -375,6 +482,7 @@ class Database:
     async def stats(self) -> asyncpg.Record:
         return await self.pool.fetchrow(
             """SELECT (SELECT count(*) FROM users WHERE state = 'active') AS active,
+                      (SELECT count(*) FROM users WHERE created_at > now() - interval '1 day') AS joined,
                       (SELECT count(*) FROM users WHERE state = 'stopped') AS stopped,
                       (SELECT count(*) FROM users WHERE state = 'blocked') AS blocked,
                       (SELECT count(*) FROM users u WHERE state = 'active' AND NOT EXISTS
@@ -390,4 +498,24 @@ class Database:
                       (SELECT count(*) FROM deliveries WHERE status = 'failed') AS failed,
                       (SELECT count(*) FROM reports WHERE created_at > now() - interval '1 day') AS reports,
                       (SELECT extract(epoch FROM now() - min(read_at))::int / 60 FROM web_cursor) AS web_minutes"""
+        )
+
+    async def demand(self, limit: int = 12) -> list[asyncpg.Record]:
+        """Domains by active subscribers, each with the jobs published in the last 7 days."""
+        return await self.pool.fetch(
+            """SELECT w.domain, w.users, (
+                   SELECT count(DISTINCT j.id) FROM jobs j JOIN job_topics jt ON jt.job_id = j.id
+                   WHERE j.status = 'published' AND j.published_at > now() - interval '7 days'
+                     AND split_part(jt.topic, '.', 1) = w.domain) AS jobs
+               FROM (SELECT split_part(ut.topic, '.', 1) AS domain, count(DISTINCT ut.user_id) AS users
+                     FROM user_topics ut JOIN users u ON u.id = ut.user_id AND u.state = 'active'
+                     GROUP BY 1) w
+               ORDER BY w.users DESC, w.domain LIMIT $1""", limit
+        )
+
+    async def sources(self, limit: int = 8) -> list[asyncpg.Record]:
+        """What brought the users of the last 30 days."""
+        return await self.pool.fetch(
+            """SELECT source, count(*) AS users FROM users WHERE created_at > now() - interval '30 days'
+               GROUP BY source ORDER BY users DESC, source LIMIT $1""", limit
         )

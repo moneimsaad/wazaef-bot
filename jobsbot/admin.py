@@ -2,9 +2,11 @@
 from html import escape
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import BaseFilter, Command, CommandObject
 from aiogram.types import BotCommand, CallbackQuery, InlineKeyboardMarkup, Message
 
+from .check import report, run_checks
 from .config import Settings
 from .db import Database
 from .ingest import Post, ingest
@@ -19,6 +21,8 @@ ADMIN_COMMANDS = [
     BotCommand(command="stats", description="أدمن: الأرقام"),
     BotCommand(command="review", description="أدمن: مراجعة الإعلانات"),
     BotCommand(command="post", description="أدمن: نشر إعلان"),
+    BotCommand(command="broadcast", description="أدمن: رسالة لكل المشتركين"),
+    BotCommand(command="check", description="أدمن: فحص التشغيل"),
 ]
 
 
@@ -34,6 +38,7 @@ async def stats_card(db: Database):
         "<b>📊 أرقام البوت</b>\n\n"
         "<b>المشتركين</b>\n"
         f"نشط: {s['active']} (منهم {s['no_topics']} من غير تخصص)\n"
+        f"جداد آخر 24 ساعة: {s['joined']}\n"
         f"متوقف: {s['stopped']}\n"
         f"حظر البوت: {s['blocked']}\n\n"
         "<b>آخر 24 ساعة</b>\n"
@@ -48,7 +53,42 @@ async def stats_card(db: Database):
         f"آخر قراءة لصفحة القناة: {page}"
     )
     review = [button(f"🔎 مراجعة ({s['review']})", "a:review", BLUE)] if s["review"] else []
-    return text, keyboard(review, [button("🔄 تحديث", "a:stats")])
+    return text, keyboard(review, [button("📈 الطلب والمصادر", "a:growth"), button("🔄 تحديث", "a:stats")])
+
+
+async def growth_card(db: Database, taxonomy: Taxonomy):
+    demand = [
+        f"• {taxonomy.by_key[r['domain']].name}: {r['users']} مشترك، {r['jobs']} وظيفة"
+        for r in await db.demand() if r["domain"] in taxonomy.by_key
+    ]
+    names = {None: "دخلوا مباشرة", "share": "مشاركة وظيفة من مشترك"}
+    sources = [f"• {escape(names.get(r['source'], r['source']))}: {r['users']}" for r in await db.sources()]
+    text = (
+        "<b>📈 الطلب والمصادر</b>\n\n"
+        "<b>أكتر المجالات طلبًا</b> (والوظايف آخر 7 أيام)\n" + ("\n".join(demand) or "لسه مفيش") +
+        "\n\n<b>المشتركين الجداد جم منين</b> (آخر 30 يوم)\n" + ("\n".join(sources) or "لسه مفيش") +
+        "\n\n<i>عشان تقيس إعلان، حط اسمه بالإنجليزي في آخر لينك البوت، زي ‎?start=facebook</i>"
+    )
+    return text, keyboard([button("🔙 الأرقام", "a:stats")])
+
+
+async def broadcast_card(broadcast_id: int, db: Database):
+    b = await db.broadcast(broadcast_id)
+    if b is None:
+        return "الرسالة دي مش موجودة.", keyboard([button("📊 الأرقام", "a:stats")])
+    title = f"<b>📣 رسالة جماعية #{b['id']}</b>\n\n"
+    progress = f"وصلت لـ {b['sent']} من {b['total']}، وفشلت مع {b['failed']}."
+    if b["status"] == "draft":
+        return (
+            f"{title}الرسالة اللي فوق هتتبعت لـ <b>{b['audience']}</b> مشترك نشط. متأكد؟",
+            keyboard([button("✅ ابعت للكل", f"b:go:{b['id']}", GREEN), button("❌ إلغاء", f"b:stop:{b['id']}", RED)]),
+        )
+    if b["status"] == "sending":
+        return (
+            f"{title}⏳ بتتبعت.\n{progress}\n\n<i>اللي مشغل ساعات الهدوء هتوصله الصبح.</i>",
+            keyboard([button("🔄 تحديث", f"b:card:{b['id']}"), button("⛔ وقف الإرسال", f"b:stop:{b['id']}", RED)]),
+        )
+    return title + ("⛔ اتوقفت.\n" if b["status"] == "stopped" else "✅ خلصت.\n") + progress, None
 
 
 async def review_card(job, db: Database, taxonomy: Taxonomy):
@@ -109,6 +149,35 @@ def build_admin_router() -> Router:
             "seen": "♻️ الرسالة دي متسجلة قبل كده.",
         }[status])
 
+    @admin.message(Command("check"))
+    async def check(message: Message, bot: Bot, settings: Settings):
+        await message.answer("🔍 بفحص...")
+        await message.answer(report(await run_checks(bot, settings)))
+
+    @admin.message(Command("broadcast"))
+    async def broadcast(message: Message, bot: Bot, db: Database):
+        source = message.reply_to_message
+        if source is None:
+            await message.answer("اكتب الرسالة هنا (نص أو صورة) زي ما عايزها توصل، وبعدها رد عليها بـ /broadcast")
+            return
+        try:
+            await bot.copy_message(message.chat.id, message.chat.id, source.message_id)
+        except TelegramBadRequest:
+            await message.answer("النوع ده من الرسايل مينفعش يتبعت.")
+            return
+        text, markup = await broadcast_card(await db.draft_broadcast(message.chat.id, source.message_id), db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+    @admin.callback_query(F.data.regexp(r"^b:(go|stop|card):\d{1,18}$"))
+    async def broadcast_action(query: CallbackQuery, bot: Bot, db: Database):
+        _, action, raw_id = query.data.split(":")
+        if action == "go":
+            await db.start_broadcast(int(raw_id))
+        elif action == "stop":
+            await db.stop_broadcast(int(raw_id))
+        await ack(query)
+        await show(query, bot, *await broadcast_card(int(raw_id), db))
+
     @admin.message(Command("review"))
     async def review(message: Message, db: Database, taxonomy: Taxonomy):
         job = await db.next_review()
@@ -118,9 +187,12 @@ def build_admin_router() -> Router:
         text, markup = await review_card(job, db, taxonomy)
         await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
-    @admin.callback_query(F.data.in_({"a:stats", "a:review"}))
+    @admin.callback_query(F.data.in_({"a:stats", "a:growth", "a:review"}))
     async def panel(query: CallbackQuery, bot: Bot, db: Database, taxonomy: Taxonomy):
         await ack(query)
+        if query.data == "a:growth":
+            await show(query, bot, *await growth_card(db, taxonomy))
+            return
         job = await db.next_review() if query.data == "a:review" else None
         await show(query, bot, *(await review_card(job, db, taxonomy) if job else await stats_card(db)))
 

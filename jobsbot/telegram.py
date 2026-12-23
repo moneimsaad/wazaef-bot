@@ -1,12 +1,23 @@
 import logging
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramUnauthorizedError
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from .config import Settings
 
 log = logging.getLogger(__name__)
+
+
+async def bot_name(bot: Bot) -> str | None:
+    """The bot's username, for share links. None when it cannot be read: a job must still go out."""
+    try:
+        return (await bot.me()).username  # aiogram asks Telegram once and remembers
+    except TelegramUnauthorizedError:
+        raise
+    except Exception as e:
+        log.warning("could not read the bot's own name: %s", type(e).__name__)
+        return None
 
 
 async def show(query: CallbackQuery, bot: Bot, text: str, markup: InlineKeyboardMarkup | None = None) -> None:

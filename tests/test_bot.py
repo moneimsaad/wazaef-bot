@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from html import unescape
+from pathlib import Path
 
 import pytest
 from aiogram.methods import CopyMessage, SendMessage
@@ -434,6 +435,16 @@ async def test_job_looks_like_the_channel(feed, make, db, sender, tg, taxonomy):
     await db.pool.execute("UPDATE jobs SET posted_at = posted_at - interval '2 hours'")  # sent two hours later
     await drain(db, sender)
     assert unescape(tg.last_view().text) == "\n\n".join(["<b>محاسبة #1</b>", *lines, "نزل: منذ 3 ساعات", *footer])
+
+
+async def test_link_fingerprint_upgrade_matches_the_code(post, db):
+    await post("مطلوب محاسب\n📞 01012345678\n\n🔗 https://facebook.com/groups/1/permalink/2/")
+    right = await db.pool.fetchval("UPDATE jobs SET fingerprint = 'text' FROM jobs old WHERE old.id = jobs.id RETURNING old.fingerprint")
+    sql = Path(ui.__file__).parent / "migrations" / "009_link_fingerprints.sql"
+    await db.pool.execute(sql.read_text(encoding="utf-8"))
+    assert await db.pool.fetchval("SELECT fingerprint FROM jobs") == right
+    await post("محاسب للتعيين\n📞 01012345678\n\n🔗 https://facebook.com/groups/1/permalink/2/")
+    assert await db.pool.fetchval("SELECT status FROM jobs ORDER BY id DESC LIMIT 1") == "duplicate"
 
 
 async def test_numbers_follow_each_domain(feed, make, post, db, sender, tg):

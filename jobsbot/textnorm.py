@@ -30,7 +30,8 @@ _AGE = re.compile(
     r"^\s*نزل\s*:\s*(?:(?:من|منذ|قبل)\s+)?(?:حوالي\s+)?(\d{1,3})?\s*"
     r"(?:(دقيق|دقاي?ق)|(ساع)|(يوم|ايام|امبارح)|(اسبوع|اسابيع)|(شهر|شهور|اشهر))(\w*)", re.MULTILINE)
 _UNITS = [timedelta(minutes=1), timedelta(hours=1), timedelta(days=1), timedelta(days=7), timedelta(days=30)]
-_AD_LINK = re.compile(r"لينك الإعلان\s*:\s*(https?://\S+)")
+# "🔗 https://..." now, "🔗 لينك الإعلان: https://..." in older posts.
+_AD_LINK = re.compile(r"(?:لينك الإعلان\s*:|🔗)\s*(https?://\S+)")
 # Links that are not a way to apply: the original post, and Facebook in general.
 _NOT_CONTACT = re.compile(r"facebook\.com|fb\.com|fb\.watch|t\.me/(?:wazaef_egypt|jopsegyptbot)", re.IGNORECASE)
 _OWN_HANDLES = {"@wazaef_egypt", "@jopsegyptbot"}
@@ -83,7 +84,10 @@ def clean_body(text: str) -> str:
 
 def ad_age(text: str) -> timedelta:
     """How old the ad was when it was posted, from the channel's line "نزل: من 3 ساعات". Zero when unknown."""
-    m = _AGE.search(normalize(text))
+    text = normalize(text)
+    for english, arabic in (("minute", "دقيقه"), ("hour", "ساعه"), ("day", "يوم"), ("week", "اسبوع"), ("month", "شهر")):
+        text = re.sub(rf"(?<=\d )(?:{english}s?) ago", arabic, text)
+    m = _AGE.search(text)
     if not m:
         return timedelta()
     unit = next(u for u, found in zip(_UNITS, m.groups()[1:6]) if found)
@@ -92,12 +96,12 @@ def ad_age(text: str) -> timedelta:
 
 def since(age: timedelta) -> str:
     """منذ ساعة، منذ ساعتين، منذ 3 ساعات، منذ 11 ساعة."""
-    minutes = max(int(age.total_seconds() // 60), 0)  # clocks may differ a little
+    minutes = int(age.total_seconds() // 60)
     for size, one, two, few in ((43200, "شهر", "شهرين", "شهور"), (1440, "يوم", "يومين", "أيام"),
-                                (60, "ساعة", "ساعتين", "ساعات"), (1, "دقيقة", "دقيقتين", "دقايق")):
-        if n := minutes // size:
+                                (60, "ساعة", "ساعتين", "ساعات")):
+        if (n := minutes // size) > 0:
             return "منذ " + (one if n == 1 else two if n == 2 else f"{n} {few if n <= 10 else one}")
-    return "الآن"
+    return "منذ أقل من ساعة"  # as the channel says it
 
 
 def ad_link(text: str) -> str | None:

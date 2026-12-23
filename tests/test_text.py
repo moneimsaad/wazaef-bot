@@ -103,6 +103,12 @@ def test_fingerprint_ignores_decoration():
     assert fingerprint("مطلوب محاسب 0101") != fingerprint("مطلوب محاسب 0102")
 
 
+def test_same_link_is_the_same_ad_in_both_formats():
+    link = "https://facebook.com/groups/1/permalink/2"
+    assert fingerprint(f"محاسب\n🔗 {link}/") == fingerprint(f"مطلوب محاسب فورا\n🔗 لينك الإعلان: {link}")
+    assert fingerprint(f"محاسب\n🔗 {link}/") != fingerprint(f"محاسب\n🔗 {link}3/")
+
+
 def test_long_job_fits_and_keeps_contact(taxonomy):
     job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None, 
            "posted_at": datetime.now(timezone.utc) - timedelta(hours=2), "ad_age": timedelta()}
@@ -195,14 +201,27 @@ def test_full_paths_name_one_choice_each(taxonomy):
 @pytest.mark.parametrize("line, hours", [
     ("من ساعة", 1), ("من ساعتين", 2), ("من ٣ ساعات", 3), ("من يوم", 24), ("من يومين", 48), ("منذ 5 أيام", 120), ("امبارح", 24),
     ("من أسبوع", 168), ("من 3 أسابيع", 504), ("من 30 دقيقة", 0.5), ("من 5 دقايق", 1 / 12), ("النهاردة", 0), ("القاهرة", 0),
+    ("منذ أقل من ساعة", 0), ("من أقل من ساعة", 0), ("من 64 ساعات", 64), ("1 day ago", 24), ("3 hours ago", 3), ("today", 0),
 ])
 def test_age_written_in_the_channel(line, hours):
     assert ad_age(f"مطلوب محاسب\n\nنزل: {line}\n\nلمزيد من الوظائف").total_seconds() == pytest.approx(hours * 3600)
 
 
 @pytest.mark.parametrize("minutes, words", [
-    (-3, "الآن"), (0, "الآن"), (1, "منذ دقيقة"), (45, "منذ 45 دقيقة"), (60, "منذ ساعة"), (125, "منذ ساعتين"), (180, "منذ 3 ساعات"),
+    (-3, "منذ أقل من ساعة"), (0, "منذ أقل من ساعة"), (59, "منذ أقل من ساعة"), (60, "منذ ساعة"), (125, "منذ ساعتين"), (180, "منذ 3 ساعات"),
     (11 * 60, "منذ 11 ساعة"), (1440, "منذ يوم"), (2 * 1440, "منذ يومين"), (9 * 1440, "منذ 9 أيام"), (40 * 1440, "منذ شهر"),
 ])
 def test_age_in_words(minutes, words):
     assert since(timedelta(minutes=minutes)) == words
+
+
+@pytest.mark.parametrize("ad, label", [  # titles seen in the channel
+    ("Accounts Intern", "محاسبة"), ("Tax Manager", "محاسبة › ضرائب"), ("Financial Planning & Analysis (FP&A) Executive", "محاسبة"),
+    ("رئيس قسم أوراق القبض (Notes Receivable Section Head)", "محاسبة › ذمم وموردين"), ("بارستا", "مطاعم › باريستا"),
+    ("مساعدين فرائد تشيكن وفاست فوود", "مطاعم وكافيهات"), ("Cold Calling (إنجليزي B2)", "كول سنتر › تلي سيلز"),
+    ("Appointment Setters", "تلي سيلز › حجز مواعيد"), ("UK Airline Account", "كول سنتر › إنترناشيونال"),
+    ("Back Office (GDS experience)", "سكرتارية وأعمال إدارية"), ("Admin & Facilities", "سكرتارية وأعمال إدارية"),
+    ("شغل مصانع", "عمال إنتاج وتعبئة وتغليف"), ("محضرين طلبات (Order Preparers)", "مخازن ولوجستيات"),
+])
+def test_titles_from_the_channel(taxonomy, ad, label):
+    assert label in {taxonomy.label(k) for k in taxonomy.classify(ad)}

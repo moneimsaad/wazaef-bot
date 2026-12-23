@@ -1,4 +1,5 @@
 """Connects commands, typed text and buttons to the screens."""
+import logging
 import re
 
 from aiogram import Bot, F, Router
@@ -14,6 +15,7 @@ from .render import REPORT_REASONS, job_buttons, job_message, report_buttons
 from .taxonomy import Taxonomy, parent
 from .telegram import ack, bot_name, set_buttons, show, tell_admins
 
+log = logging.getLogger(__name__)
 COMMANDS = [
     BotCommand(command="start", description="الرئيسية"),
     BotCommand(command="latest", description="أحدث الوظايف"),
@@ -43,6 +45,19 @@ async def send_latest(user_id: int, db: Database, settings: Settings) -> tuple[s
     return f"📬 هتوصلك {ui.jobs_count(count)} حالًا", True
 
 
+async def remove_old_keyboard(handler, event: Message | CallbackQuery, data: dict):
+    """Older versions left a keyboard at the bottom of the chat. Telegram removes it only with a message."""
+    message = event if isinstance(event, Message) else event.message
+    if message and message.chat.type == "private" and await data["db"].take_old_keyboard(event.from_user.id):
+        try:
+            await data["bot"].send_message(
+                event.from_user.id, "✨ رتبنا البوت: كل الزراير بقت هنا في الشات.", reply_markup=ReplyKeyboardRemove()
+            )
+        except Exception as e:  # Never in the way of what the user asked for.
+            log.warning("could not remove the old keyboard: %s", e)
+    return await handler(event, data)
+
+
 async def send_job(bot: Bot, user_id: int, job, taxonomy: Taxonomy, saved: bool = False, note: str = "") -> None:
     await bot.send_message(
         user_id, job_message(job, job["topics"], taxonomy) + note, parse_mode="HTML",
@@ -56,8 +71,10 @@ def build_router() -> Router:
     router.include_router(build_admin_router())
     user = Router()
     user.message.filter(F.chat.type == "private")
+    user.message.outer_middleware(remove_old_keyboard)
+    user.callback_query.outer_middleware(remove_old_keyboard)
 
-    # ---- commands and the fixed keyboard ----
+    # ---- commands (and the same words, still sent by the bottom keyboard of older versions) ----
 
     @user.message(CommandStart())
     async def start(message: Message, command: CommandObject, bot: Bot, db: Database, settings: Settings,
@@ -70,7 +87,6 @@ def build_router() -> Router:
             # Opening a friend's link must not restart jobs the user paused.
             if (await db.user(uid))["state"] == "blocked":
                 await db.activate(uid)
-            await message.answer("وظايف مصر 🇪🇬", reply_markup=ui.MAIN_KEYBOARD)
             if job := await db.public_job(int(shared[1])):
                 old = job["days"] >= settings.job_ttl_days
                 note = f"\n\n⏳ <i>نزلت من {job['days']} يوم، اتأكد إنها لسه متاحة.</i>" if old else ""
@@ -82,14 +98,13 @@ def build_router() -> Router:
                 await reply(message, await ui.home(uid, message.from_user.first_name, db, taxonomy))
             return
         await db.activate(uid)
-        # One message cannot carry both the fixed keyboard and inline buttons.
-        await message.answer("وظايف مصر 🇪🇬", reply_markup=ui.MAIN_KEYBOARD)
         await reply(message, await ui.home(uid, message.from_user.first_name, db, taxonomy))
 
     @user.message(Command("latest"))
     @user.message(F.text == ui.LATEST)
     async def latest(message: Message, db: Database, settings: Settings):
-        await message.answer((await send_latest(message.from_user.id, db, settings))[0])
+        text, _ = await send_latest(message.from_user.id, db, settings)
+        await message.answer(text, reply_markup=ui.keyboard([ui.button("🏠 الرئيسية", "home")]))
 
     @user.message(Command("mine"))
     @user.message(F.text == ui.MINE)

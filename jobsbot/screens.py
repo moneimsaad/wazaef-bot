@@ -7,7 +7,7 @@ from html import escape
 
 from aiogram.enums import ButtonStyle
 from aiogram.types import InlineKeyboardButton as Button
-from aiogram.types import InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
+from aiogram.types import InlineKeyboardMarkup
 
 from .config import Settings
 from .db import Database
@@ -22,15 +22,6 @@ SEARCH_TIP = "💡 أسرع طريقة: اكتب شغلك في رسالة، زي
 
 LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "➕ إضافة تخصص", "⚙️ الإعدادات"
 SAVED, PLACE = "⭐ المحفوظة", "📍 المحافظة"
-
-MAIN_KEYBOARD = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text=LATEST), KeyboardButton(text=MINE)],
-              [KeyboardButton(text=ADD), KeyboardButton(text=SAVED)],
-              [KeyboardButton(text=PLACE), KeyboardButton(text=SETTINGS)]],
-    resize_keyboard=True,
-    is_persistent=True,
-    input_field_placeholder="اكتب شغلك، زي: محاسب",
-)
 
 HELP = (
     "<b>❓ إزاي البوت بيشتغل</b>\n\n"
@@ -290,12 +281,12 @@ async def node_screen(user_id: int, key: str, db: Database, taxonomy: Taxonomy) 
 
 async def search_screen(user_id: int, text: str, db: Database, taxonomy: Taxonomy) -> View:
     found = taxonomy.search(text[:100])
-    browse = [button("📂 تصفح كل القطاعات", "sec")]
+    after = [[button("📂 تصفح كل القطاعات", "sec")], [button("🏠 الرئيسية", "home")]]
     if not found:
         return (
             f"🔍 ملقتش تخصص باسم «{escape(text[:40])}».\n\n"
             "جرّب كلمة أبسط، زي «محاسب» أو «فني تكييف»، أو اختار من القطاعات.",
-            keyboard(browse),
+            keyboard(*after),
         )
     topics = await db.topics(user_id)
     rows = []
@@ -304,7 +295,7 @@ async def search_screen(user_id: int, text: str, db: Database, taxonomy: Taxonom
         opens = not parent(key) or taxonomy.by_key[key].children
         mark = "✅ " if on else "📂 " if opens else "⬜ "
         rows.append([button(mark + taxonomy.label(key), f"{'d' if opens else 't'}:{key}", GREEN if on else None)])
-    return f"🔍 نتايج «{escape(text[:40])}»\nاختار اللي يناسبك:", keyboard(*rows, browse)
+    return f"🔍 نتايج «{escape(text[:40])}»\nاختار اللي يناسبك:", keyboard(*rows, *after)
 
 
 async def done_screen(user_id: int, db: Database, settings: Settings, taxonomy: Taxonomy) -> View:

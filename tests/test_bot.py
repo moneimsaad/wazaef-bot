@@ -7,6 +7,8 @@ from aiogram.exceptions import (
     TelegramBadRequest, TelegramConflictError, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramUnauthorizedError,
 )
 
+from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardRemove
+
 from jobsbot import screens as ui
 from jobsbot.check import run_checks
 from jobsbot.import_old import import_state
@@ -378,7 +380,22 @@ async def test_first_time_journey(feed, make, tg, db):
     assert await db.topics(1) == set()
 
 
-async def test_fixed_keyboard_is_not_taken_for_a_search(feed, make, tg):
+async def test_buttons_live_in_the_chat_only(feed, make, tg, db):
+    await feed(make.text(1, "/start"), make.text(1, "/latest"), make.text(1, "محاسب"), make.press(1, "home"))
+    assert all(isinstance(c.reply_markup, InlineKeyboardMarkup) for c in tg.calls if isinstance(c, SendMessage))
+    assert len(tg.sent(1)) == 3  # one answer to each message, nothing extra
+
+
+@pytest.mark.parametrize("first", ["press", "text"])
+async def test_old_bottom_keyboard_is_removed_once(feed, make, tg, db, first):
+    await feed(make.text(1, "/start"))
+    await db.pool.execute("UPDATE users SET old_keyboard = true")
+    await feed(make.press(1, "home") if first == "press" else make.text(1, ui.SAVED))
+    await feed(make.press(1, "set"), make.text(1, "/mine"))
+    assert sum(isinstance(getattr(c, "reply_markup", None), ReplyKeyboardRemove) for c in tg.calls) == 1
+
+
+async def test_old_keyboard_words_are_not_a_search(feed, make, tg):
     await subscribe(feed, make, 1, R)
     for text, expected in [(ui.LATEST, "وظايف"), (ui.MINE, "تخصصاتي"), (ui.ADD, "الخطوة 1"), (ui.SETTINGS, "الإعدادات"),
                            (ui.SAVED, "المحفوظة"), (ui.PLACE, "المحافظات")]:

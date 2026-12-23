@@ -105,6 +105,12 @@ class Database:
             "INSERT INTO users (id, source) VALUES ($1, $2) ON CONFLICT DO NOTHING", user_id, source
         )
 
+    async def take_old_keyboard(self, user_id: int) -> bool:
+        """True once for a user who still has the bottom keyboard of an older version."""
+        return bool(await self.pool.fetchval(
+            "UPDATE users SET old_keyboard = false WHERE id = $1 AND old_keyboard RETURNING true", user_id
+        ))
+
     async def delete_user(self, user_id: int) -> None:
         await self.pool.execute("DELETE FROM users WHERE id = $1", user_id)
 

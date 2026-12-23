@@ -74,9 +74,3 @@ def find_traits(text: str) -> list[str]:
     if REMOTE in PLACES.find(text):
         found.add(REMOTE)
     return [t for t in [*LABELS, REMOTE] if t in found]
-
-
-def label(traits: list[str], years: int | None = None) -> str:
-    """For the job message; working from home already shows beside the place."""
-    names = {**LABELS, "exp": f"خبرة من {'سنتين' if years == 2 else f'{years} سنين'}"} if (years or 0) > 1 else LABELS
-    return " • ".join(names[t] for t in traits if t in names)

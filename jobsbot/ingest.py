@@ -8,7 +8,7 @@ from .config import Settings
 from .db import Database, NewJob
 from .places import PLACES
 from .taxonomy import Taxonomy
-from .textnorm import broken_rule, clean_body, extract_contacts, fingerprint, is_contact
+from .textnorm import ad_age, broken_rule, clean_body, extract_contacts, fingerprint, is_contact
 from .traits import find_traits, find_years
 
 log = logging.getLogger(__name__)
@@ -64,6 +64,7 @@ async def ingest(
         places=PLACES.find(body),
         traits=find_traits(body),
         min_years=find_years(body),
+        ad_age=ad_age(post.text),
     )
     job_id, status = await db.add_job(job, settings.duplicate_window_days, queue=fresh and recent)
     log.info("job chat=%s message=%s id=%s status=%s", post.chat_id, post.message_id, job_id, status)

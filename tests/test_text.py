@@ -1,10 +1,12 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from jobsbot.places import PLACES
 from jobsbot.traits import find_traits, find_years
 
 from jobsbot.render import job_message, whatsapp
-from jobsbot.textnorm import broken_rule, extract_contacts, fingerprint
+from jobsbot.textnorm import ad_age, broken_rule, extract_contacts, fingerprint, since
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -102,8 +104,9 @@ def test_fingerprint_ignores_decoration():
 
 
 def test_long_job_fits_and_keeps_contact(taxonomy):
-    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None, "places": [], "traits": [], "min_years": None}
-    text = job_message(job, ["f9.s1.c1"], taxonomy)
+    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None, 
+           "posted_at": datetime.now(timezone.utc) - timedelta(hours=2), "ad_age": timedelta()}
+    text = job_message(job, taxonomy)
     assert "01012345678" in text and "…" in text
     from html import unescape
     assert len(unescape(text)) < 4096
@@ -187,3 +190,19 @@ def test_smart_search(taxonomy, typed, first):
 
 def test_full_paths_name_one_choice_each(taxonomy):
     assert all(taxonomy.by_path(taxonomy.path(k)) == k for k in taxonomy.by_key)
+
+
+@pytest.mark.parametrize("line, hours", [
+    ("من ساعة", 1), ("من ساعتين", 2), ("من ٣ ساعات", 3), ("من يوم", 24), ("من يومين", 48), ("منذ 5 أيام", 120), ("امبارح", 24),
+    ("من أسبوع", 168), ("من 3 أسابيع", 504), ("من 30 دقيقة", 0.5), ("من 5 دقايق", 1 / 12), ("النهاردة", 0), ("القاهرة", 0),
+])
+def test_age_written_in_the_channel(line, hours):
+    assert ad_age(f"مطلوب محاسب\n\nنزل: {line}\n\nلمزيد من الوظائف").total_seconds() == pytest.approx(hours * 3600)
+
+
+@pytest.mark.parametrize("minutes, words", [
+    (-3, "الآن"), (0, "الآن"), (1, "منذ دقيقة"), (45, "منذ 45 دقيقة"), (60, "منذ ساعة"), (125, "منذ ساعتين"), (180, "منذ 3 ساعات"),
+    (11 * 60, "منذ 11 ساعة"), (1440, "منذ يوم"), (2 * 1440, "منذ يومين"), (9 * 1440, "منذ 9 أيام"), (40 * 1440, "منذ شهر"),
+])
+def test_age_in_words(minutes, words):
+    assert since(timedelta(minutes=minutes)) == words

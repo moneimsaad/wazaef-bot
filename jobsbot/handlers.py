@@ -77,7 +77,7 @@ async def remove_old_keyboard(handler, event: Message | CallbackQuery, data: dic
 async def send_job(bot: Bot, user_id: int, job, taxonomy: Taxonomy, saved: bool = False, applied: bool = False,
                    note: str = "") -> None:
     await bot.send_message(
-        user_id, job_message(job, job["topics"], taxonomy) + note, parse_mode="HTML",
+        user_id, job_message(job, taxonomy) + note, parse_mode="HTML",
         reply_markup=job_buttons(job, await bot_name(bot), saved, applied),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
@@ -104,9 +104,9 @@ def build_router() -> Router:
             # Opening a friend's link must not restart jobs the user paused.
             if (await db.user(uid))["state"] == "blocked":
                 await db.activate(uid)
-            if job := await db.public_job(int(shared[1])):
+            if job := await db.public_job(int(shared[1]), uid):
                 old = job["days"] >= settings.job_ttl_days
-                note = f"\n\n⏳ <i>نزلت من {job['days']} يوم، اتأكد إنها لسه متاحة.</i>" if old else ""
+                note = "\n\n⏳ <i>الإعلان قديم، اتأكد إنها لسه متاحة.</i>" if old else ""
                 await send_job(bot, uid, job, taxonomy, note=note)
                 await db.mark_opened(uid, job["job_id"])
             else:

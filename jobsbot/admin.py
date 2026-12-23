@@ -95,9 +95,7 @@ async def broadcast_card(broadcast_id: int, db: Database):
 
 async def review_card(job, db: Database, taxonomy: Taxonomy):
     topics = await db.job_topics(job["id"])
-    text = f"🔎 <b>مراجعة #{job['id']}</b> - {REASONS[job['review_reason']]}\n\n" + job_message(
-        job, sorted(topics), taxonomy
-    )
+    text = f"🔎 <b>مراجعة #{job['id']}</b> - {REASONS[job['review_reason']]}\n\n" + job_message(job, taxonomy)
     text += "\n\nالتصنيف: " + (escape("، ".join(taxonomy.label(t) for t in sorted(topics)[:8])) or "غير مصنف")
     if counts := await db.reports(job["id"]):
         text += "\n\n<b>البلاغات:</b>\n" + "\n".join(f"{REPORT_REASONS[r]}: {n}" for r, n in counts.items())

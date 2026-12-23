@@ -1,7 +1,7 @@
 """All SQL lives here."""
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import asyncpg
@@ -30,6 +30,13 @@ WORK = """(COALESCE(j.min_years, 0) <= COALESCE(u.experience, 99)
 SETTLED = "(u.setup IS NULL OR u.setup < 0 OR u.created_at < now() - interval '1 hour')"
 QUIET_NOW = "extract(hour FROM now() AT TIME ZONE 'Africa/Cairo') NOT BETWEEN 8 AND 22"  # 23:00 to 08:00
 
+# What the message of job j needs. Each number is "domain number mine|other", for user {user}.
+CARD = """j.id AS job_id, j.body, j.contacts, j.source_url, j.posted_at, j.ad_age,
+    ARRAY(SELECT concat_ws(' ', n.domain, n.number, CASE WHEN EXISTS (
+              SELECT 1 FROM user_topics WHERE user_id = {user} AND split_part(topic, '.', 1) = n.domain
+          ) THEN 'mine' ELSE 'other' END)
+          FROM job_numbers n WHERE n.job_id = j.id ORDER BY n.domain) AS numbers"""
+
 # Published, still fresh jobs that suit user $1 and did not reach them. $2 = days.
 UNSEEN = f"""FROM jobs j JOIN users u ON u.id = $1
     LEFT JOIN deliveries d ON d.job_id = j.id AND d.user_id = $1
@@ -54,6 +61,7 @@ class NewJob:
     places: list[str]
     traits: list[str]
     min_years: int | None
+    ad_age: timedelta
 
 
 class Database:
@@ -179,23 +187,40 @@ class Database:
                 status = "published"
             job_id = await con.fetchval(
                 """INSERT INTO jobs (source_chat_id, source_message_id, source_url, body, contacts, fingerprint,
-                                     status, review_reason, posted_at, places, traits, min_years, published_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CASE WHEN $7 = 'published' THEN $9::timestamptz END)
+                                     status, review_reason, posted_at, places, traits, min_years, ad_age, published_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CASE WHEN $7 = 'published' THEN $9::timestamptz END)
                    ON CONFLICT (source_chat_id, source_message_id) DO NOTHING RETURNING id""",
                 job.chat_id, job.message_id, job.url, job.body, job.contacts, job.fingerprint,
                 status, job.review_reason, job.posted_at, job.places, job.traits, job.min_years,
+                job.ad_age,
             )
             if job_id is None:
                 return None, "seen"
             await self._set_topics(con, job_id, job.topics)
-            if status == "published" and queue:
-                await self._queue_job(con, job_id)
+            if status == "published":
+                await self._number(con, job_id)
+                if queue:
+                    await self._queue_job(con, job_id)
             return job_id, status
 
     @staticmethod
     async def _set_topics(con, job_id: int, topics) -> None:
         await con.execute("DELETE FROM job_topics WHERE job_id = $1", job_id)
         await con.execute("INSERT INTO job_topics SELECT $1, unnest($2::text[])", job_id, sorted(topics))
+
+    @staticmethod
+    async def _number(con, job_id: int) -> None:
+        """Give a published job the next number of each of its domains. It keeps the ones it has."""
+        await con.execute(
+            """WITH new AS (
+                   SELECT split_part(topic, '.', 1) AS domain FROM job_topics WHERE job_id = $1
+                   EXCEPT SELECT domain FROM job_numbers WHERE job_id = $1
+               ), next AS (
+                   INSERT INTO domain_counters SELECT domain, 1 FROM new ORDER BY domain
+                   ON CONFLICT (domain) DO UPDATE SET last = domain_counters.last + 1 RETURNING domain, last
+               )
+               INSERT INTO job_numbers SELECT $1, domain, last FROM next""", job_id
+        )
 
     @staticmethod
     async def _queue_job(con, job_id: int) -> int:
@@ -274,21 +299,19 @@ class Database:
     async def received_job(self, user_id: int, job_id: int) -> asyncpg.Record | None:
         """A job this user received, with what they did with it."""
         return await self.pool.fetchrow(
-            """SELECT j.id AS job_id, j.status, j.body, j.contacts, j.source_url, j.places, j.traits, j.min_years,
-                      ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics,
+            f"""SELECT {CARD.format(user="$1")}, j.status,
                       EXISTS (SELECT 1 FROM saved WHERE user_id = $1 AND job_id = j.id) AS saved,
                       EXISTS (SELECT 1 FROM applications WHERE user_id = $1 AND job_id = j.id) AS applied
                FROM jobs j JOIN deliveries d ON d.job_id = j.id AND d.user_id = $1 WHERE j.id = $2""",
             user_id, job_id,
         )
 
-    async def public_job(self, job_id: int) -> asyncpg.Record | None:
+    async def public_job(self, job_id: int, user_id: int) -> asyncpg.Record | None:
         """A published job opened from a shared link, by anyone."""
         return await self.pool.fetchrow(
-            """SELECT j.id AS job_id, j.body, j.contacts, j.source_url, j.places, j.traits, j.min_years,
-                      ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics,
+            f"""SELECT {CARD.format(user="$2")},
                       (extract(epoch FROM now() - j.published_at) / 86400)::int AS days
-               FROM jobs j WHERE j.id = $1 AND j.status = 'published'""", job_id
+               FROM jobs j WHERE j.id = $1 AND j.status = 'published'""", job_id, user_id
         )
 
     async def mark_opened(self, user_id: int, job_id: int) -> None:
@@ -382,6 +405,7 @@ class Database:
                 return None
             if topics is not None:
                 await self._set_topics(con, job_id, topics)
+            await self._number(con, job_id)
             return await self._queue_job(con, job_id)
 
     async def reject(self, job_id: int) -> bool:
@@ -411,8 +435,7 @@ class Database:
                    FROM due WHERE d.user_id = due.user_id AND d.job_id = due.job_id
                    RETURNING d.user_id, d.job_id, d.attempts
                )
-               SELECT t.user_id, t.job_id, t.attempts, j.places, j.traits, j.min_years, j.body, j.contacts, j.source_url,
-                      ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics
+               SELECT t.user_id, t.attempts, {CARD.format(user="t.user_id")}
                FROM taken t JOIN jobs j ON j.id = t.job_id""",
             float(LEASE_SECONDS),
         )

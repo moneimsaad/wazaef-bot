@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+from html import unescape
 
 import pytest
 from aiogram.methods import CopyMessage, SendMessage
@@ -11,6 +12,7 @@ from aiogram.types import ForceReply, InlineKeyboardMarkup, ReplyKeyboardRemove
 
 from jobsbot import screens as ui
 from jobsbot.check import run_checks
+from jobsbot.config import Settings
 from jobsbot.import_old import import_state
 from jobsbot.ingest import ingest_channel_post
 from jobsbot.polling import Poller
@@ -413,11 +415,47 @@ async def test_editing_from_a_job_keeps_the_job(feed, make, post, db, sender, tg
     await post("مطلوب React Developer\n📞 01012345678\n📩 واتساب: https://wa.me/201012345678", chat_id=-5, username="Jobs_EG")
     await drain(db, sender)
     job = tg.last_view()
-    assert "wa.me" not in job.text and "01012345678" in job.text
+    assert "واتساب: https://wa.me/201012345678" in job.text and "📞 01012345678" in job.text
     urls = [b.url for row in job.reply_markup.inline_keyboard for b in row if b.url]
     assert urls[0] == "https://wa.me/201012345678" and urls[1].startswith("https://t.me/Jobs_EG/")
     await feed(make.press(1, "new:mine"))
     assert isinstance(tg.last_view(), SendMessage) and "تخصصاتي" in tg.last_view().text
+
+
+async def test_job_looks_like_the_channel(feed, make, db, sender, tg, taxonomy):
+    lines = ["مطلوب محاسب عام & مراجع", "شركة النور", "مدينة نصر", "📞 01012345678", "📩 واتساب: https://wa.me/201012345678",
+             "📧 ايميل: hr@acme.com", "🔗 لينك الإعلان: https://www.facebook.com/groups/1/posts/2"]
+    footer = ["لمزيد من الوظائف تابعنا على", "https://t.me/wazaef_egypt"]
+    await subscribe(feed, make, 1)
+    await feed(make.press(1, "w:f58"))
+    await ingest_channel_post(
+        make.post("\n\n".join([*lines, "نزل: من ساعة", *footer]), chat_id=-5, username="wazaef_egypt").channel_post,
+        db, Settings(_env_file=None, bot_token="1:x", database_url="x", source_channels="@wazaef_egypt"), taxonomy)
+    await db.pool.execute("UPDATE jobs SET posted_at = posted_at - interval '2 hours'")  # sent two hours later
+    await drain(db, sender)
+    assert unescape(tg.last_view().text) == "\n\n".join(["<b>محاسبة #1</b>", *lines, "نزل: منذ 3 ساعات", *footer])
+
+
+async def test_numbers_follow_each_domain(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1)
+    await subscribe(feed, make, 2)
+    await feed(make.press(1, "w:f58"), make.press(2, "w:f59"))
+    await post("مطلوب محاسب\nhr@a.com")
+    await post("مطلوب محاسب\nhr@a.com")  # a duplicate takes no number
+    await post("مطلوب محامي\nhr@b.com")
+    await post("مطلوب محاسب ومحامي\nhr@c.com")
+    await post("محاسب ثالث")  # no contact: waits for the admin, and is numbered when published
+    held = await db.pool.fetchval("SELECT id FROM jobs WHERE status = 'review'")
+    await post("مطلوب محاسب رابع\nhr@d.com")
+    await db.approve(held)
+    await db.pool.execute("UPDATE jobs SET status = 'review' WHERE id = 1")
+    await db.approve(1)  # published again: same number
+    await drain(db, sender)
+
+    def numbers(user):
+        return sorted(t.split("\n")[0] for t in tg.sent(user) if t.startswith("<b>") and "#" in t.split("\n")[0])
+    assert numbers(1) == [f"<b>محاسبة #{n}</b>" for n in (1, 2, 3, 4)]
+    assert numbers(2) == ["<b>محاماة #1</b>", "<b>محاماة #2</b>"]
 
 
 async def test_typing_a_profession(feed, make, tg, db):
@@ -507,7 +545,6 @@ async def test_governorate_filter(feed, make, post, db, sender, tg):
     await post("مطلوب React Developer من البيت\nشغل من البيت\nبالمعادي\nhr@c.com")
     await drain(db, sender)
     assert [len(jobs(tg, u)) for u in (1, 2, 3)] == [3, 2, 3]
-    assert "📍 القاهرة" in jobs(tg, 1)[0]
     await feed(make.press(2, "latest"))
     await drain(db, sender)
     assert len(jobs(tg, 2)) == 2  # "latest" respects the place too
@@ -605,7 +642,6 @@ async def test_work_filter(feed, make, post, db, sender, tg):
     everything = set(ads)
     assert got == {1: everything, 2: everything - {"خبرة سنتين", "خبرة 3 سنين"}, 3: everything - {"فول تايم"},
                    4: {"بارت تايم"}, 5: {"شغل من البيت"}, 6: everything - {"خبرة 3 سنين"}}
-    assert any("🕒 بارت تايم" in t for t in jobs(tg, 1))
     await feed(make.text(4, "/work"))
     assert "<b>1</b> من 7" in tg.last_view().text and pressed(tg.last_view())["work:strict"].startswith("✅")
     await feed(make.press(4, "latest"))
@@ -742,10 +778,10 @@ async def test_job_goes_out_when_the_bot_name_is_unknown(feed, make, post, db, s
 
 async def test_shared_link_edge_cases(feed, make, post, db, sender, tg):
     job = await received(feed, make, post, db, sender, 1)
-    await db.pool.execute("UPDATE jobs SET published_at = now() - interval '9 days'")
+    await db.pool.execute("UPDATE jobs SET published_at = now() - interval '9 days', posted_at = now() - interval '9 days'")
     await subscribe(feed, make, 2, R)
     await feed(make.text(2, "/stop"), make.text(2, f"/start job_{job}"))
-    assert "نزلت من 9 يوم" in tg.last_view().text and (await db.user(2))["state"] == "stopped"
+    assert "نزل: منذ 9 أيام" in tg.last_view().text and "الإعلان قديم" in tg.last_view().text and (await db.user(2))["state"] == "stopped"
     await db.pool.execute("UPDATE jobs SET status = 'review', review_reason = 'reports'")
     for payload in (job, 999, "9" * 18):
         await feed(make.text(3, f"/start job_{payload}"))

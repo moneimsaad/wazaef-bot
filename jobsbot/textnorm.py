@@ -2,6 +2,7 @@
 import hashlib
 import re
 import unicodedata
+from datetime import timedelta
 
 _MARKS = re.compile(r"[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed\u0640\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 _LETTERS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "ي", "ة": "ه", "ؤ": "و", "ئ": "ي", "ی": "ي", "ک": "ك"})
@@ -25,6 +26,10 @@ _HOTLINE = re.compile(r"(?:الخط الساخن|خط ساخن|hotline)\D{0,15}(
 _FURNITURE = re.compile(
     r"\s*(?:لمزيد من الوظائف.*|وظيفتي \| وظايف مصر|(?:https?://)?t\.me/wazaef_egypt/?|نزل\s*:.*)\s*$", re.IGNORECASE
 )
+_AGE = re.compile(
+    r"^\s*نزل\s*:\s*(?:(?:من|منذ|قبل)\s+)?(?:حوالي\s+)?(\d{1,3})?\s*"
+    r"(?:(دقيق|دقاي?ق)|(ساع)|(يوم|ايام|امبارح)|(اسبوع|اسابيع)|(شهر|شهور|اشهر))(\w*)", re.MULTILINE)
+_UNITS = [timedelta(minutes=1), timedelta(hours=1), timedelta(days=1), timedelta(days=7), timedelta(days=30)]
 _AD_LINK = re.compile(r"لينك الإعلان\s*:\s*(https?://\S+)")
 # Links that are not a way to apply: the original post, and Facebook in general.
 _NOT_CONTACT = re.compile(r"facebook\.com|fb\.com|fb\.watch|t\.me/(?:wazaef_egypt|jopsegyptbot)", re.IGNORECASE)
@@ -74,6 +79,25 @@ def clean_body(text: str) -> str:
     """Drop the channel's own footer and the "posted an hour ago" line, wrong by delivery time."""
     kept = [line for line in text.splitlines() if not _FURNITURE.match(line)]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
+def ad_age(text: str) -> timedelta:
+    """How old the ad was when it was posted, from the channel's line "نزل: من 3 ساعات". Zero when unknown."""
+    m = _AGE.search(normalize(text))
+    if not m:
+        return timedelta()
+    unit = next(u for u, found in zip(_UNITS, m.groups()[1:6]) if found)
+    return unit * (int(m[1]) if m[1] else 2 if m[7].endswith("ين") else 1)
+
+
+def since(age: timedelta) -> str:
+    """منذ ساعة، منذ ساعتين، منذ 3 ساعات، منذ 11 ساعة."""
+    minutes = max(int(age.total_seconds() // 60), 0)  # clocks may differ a little
+    for size, one, two, few in ((43200, "شهر", "شهرين", "شهور"), (1440, "يوم", "يومين", "أيام"),
+                                (60, "ساعة", "ساعتين", "ساعات"), (1, "دقيقة", "دقيقتين", "دقايق")):
+        if n := minutes // size:
+            return "منذ " + (one if n == 1 else two if n == 2 else f"{n} {few if n <= 10 else one}")
+    return "الآن"
 
 
 def ad_link(text: str) -> str | None:

@@ -1,42 +1,43 @@
 import re
+from datetime import datetime, timezone
 from html import escape
 from urllib.parse import quote
 
 from aiogram.enums import ButtonStyle
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from .places import PLACES
 from .taxonomy import Taxonomy
-from .traits import label as traits_label
+from .textnorm import since
 
 BODY_LIMIT = 3000
-_WHATSAPP_LINE = re.compile(r"^[^\w\n]*واتساب\s*:\s*(?:https?://)?wa\.me/\S+\s*$", re.MULTILINE)
 
 
-def job_message(job, topics, taxonomy: Taxonomy) -> str:
-    """HTML for one job. The text is cut before escaping, so tags never break."""
-    link = whatsapp(job["contacts"])
-    # The WhatsApp line is replaced by a button.
-    body = _WHATSAPP_LINE.sub("", job["body"]).strip() if link else job["body"].strip()
-    body = re.sub(r"\n{3,}", "\n\n", body)
+def job_message(job, taxonomy: Taxonomy) -> str:
+    """HTML for one job: the channel's own post, under its number and with its age counted up to now.
+
+    The text is cut before escaping, so tags never break.
+    """
+    body = re.sub(r"\n{3,}", "\n\n", job["body"].strip())
     shown = body if len(body) <= BODY_LIMIT else body[:BODY_LIMIT].rstrip() + "…"
-    title, _, rest = shown.partition("\n")
-    fields = " • ".join(dict.fromkeys(taxonomy.domain(t).short for t in topics if t in taxonomy.by_key))
-    parts = [f"💼 <b>{escape(title.strip())}</b>"]
-    if fields:
-        parts.append(f"🏷 <i>{escape(fields)}</i>")
-    if job["places"]:
-        parts.append(f"📍 {PLACES.label(job['places'][:4])}")
-    if traits := traits_label(job["traits"], job["min_years"]):
-        parts.append(f"🕒 {traits}")
-    if rest.strip():
-        parts += ["", escape(rest.strip())]
+    parts = [f"<b>{number}</b>"] if (number := job_number(job, taxonomy)) else []
+    parts.append(escape(shown))
     # Links hidden behind words, or contacts that fell in the cut part.
     squeezed = shown.replace(" ", "").replace("-", "")
+    link = whatsapp(job["contacts"])
     missing = [c for c in job["contacts"] if c not in shown and c not in squeezed and not (link and "wa.me/" in c)][:5]
     if missing:
-        parts += ["", "📞 " + escape("\n".join(c[:200] for c in missing))]
-    return "\n".join(parts)
+        parts.append("📞 " + escape("\n".join(c[:200] for c in missing)))
+    parts.append(f"نزل: {since(datetime.now(timezone.utc) - job['posted_at'] + job['ad_age'])}")
+    if channel := re.match(r"https://t\.me/\w+(?=/\d+$)", job["source_url"] or ""):
+        parts += ["لمزيد من الوظائف تابعنا على", channel[0]]
+    return "\n\n".join(parts)
+
+
+def job_number(job, taxonomy: Taxonomy) -> str:
+    """"محاسبة #12". A job in several domains shows the ones this user follows."""
+    found = [n.split() for n in job.get("numbers") or []]
+    mine = [n for n in found if n[2] == "mine"] or found
+    return " • ".join(f"{escape(taxonomy.by_key[key].short)} #{n}" for key, n, _ in mine[:3] if key in taxonomy.by_key)
 
 
 def whatsapp(contacts: list[str]) -> str | None:

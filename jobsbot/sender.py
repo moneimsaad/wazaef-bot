@@ -108,7 +108,7 @@ class Sender:
     async def _send_job(self, item) -> None:
         await self.bot.send_message(
             item["user_id"],
-            job_message(item, item["topics"], self.taxonomy),
+            job_message(item, self.taxonomy),
             parse_mode="HTML",
             reply_markup=job_buttons(item, await bot_name(self.bot)),
             link_preview_options=LinkPreviewOptions(is_disabled=True),

@@ -13,6 +13,7 @@ from .config import Settings
 from .db import Database
 from .places import PLACES
 from .taxonomy import Node, Taxonomy, parent
+from .traits import EXPERIENCE
 from .traits import WORK as WORK_TYPES
 
 View = tuple[str, InlineKeyboardMarkup]
@@ -23,7 +24,7 @@ SEARCH_TIP = "💡 أسرع طريقة: اكتب شغلك في رسالة، زي
 
 LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "📝 إضافة تخصص", "⚙️ الإعدادات"
 SAVED, APPLIED, PLACE = "⭐ المحفوظة", "📮 تقديماتي", "📍 المحافظة"
-WORK = "🕒 نوع الشغل"
+WORK, EXP = "🕒 نوع الشغل", "📈 الخبرة"
 
 HELP = (
     "<b>❓ إزاي البوت بيشتغل</b>\n\n"
@@ -37,7 +38,9 @@ HELP = (
     "/saved الوظايف المحفوظة\n"
     "/applied الوظايف اللي قدّمت عليها\n"
     "/places المحافظات\n"
-    "/work الخبرة ونوع الشغل\n"
+    "/experience سنين الخبرة\n"
+    "/work نوع الشغل\n"
+    "/setup ضبط الحساب خطوة بخطوة\n"
     "/settings الإعدادات\n"
     "/channel القناة\n"
     "/stop إيقاف الوظايف\n"
@@ -107,8 +110,11 @@ def place_names(keys: list[str]) -> str:
 
 
 def work_names(user) -> str:
-    names = (["معنديش خبرة"] if user["no_experience"] else []) + [WORK_TYPES[k] for k in user["work"]]
-    return "، ".join(names)
+    return "، ".join(WORK_TYPES[k] for k in user["work"])
+
+
+def experience_name(user) -> str:
+    return EXPERIENCE.get(user["experience"], "")
 
 
 def summary(topics: set[str], taxonomy: Taxonomy, limit: int = 12) -> str:
@@ -142,6 +148,15 @@ def footer(topics: set[str], back: str) -> list[list[Button]]:
 
 async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> View:
     user, topics = await db.user(user_id), await db.topics(user_id)
+    if not topics and user["setup"] is not None:
+        return (
+            f"<b>أهلًا {escape(name)} 👋</b>\n\n"
+            "هنا بتوصلك وظايف مصر اللي تناسبك بس، أول ما تنزل، ومجانًا.\n\n"
+            "<b>⚡ فعّل حسابك في 5 خطوات سريعة:</b>\n"
+            "🎯 تخصصك\n📍 محافظتك\n📈 سنين خبرتك\n🕒 نوع الشغل\n🔔 الإشعارات\n\n"
+            "الأولى بس هي الأساسية، والباقي تقدر تعديه. وكله بيتعدل بعدين في أي وقت.",
+            keyboard([button("🚀 يلا نبدأ", "setup", GREEN)], [button("❓ إزاي البوت بيشتغل", "help")]),
+        )
     if not topics:
         return (
             f"<b>أهلًا {escape(name)} 👋</b>\n\n"
@@ -156,16 +171,19 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
         "🟢 الوظايف شغالة" if active else "⏸ الوظايف متوقفة",
         f"🎯 عندك {choices_count(len(topics))}",
         f"📍 {place_names(user['places'])}",
+        *([f"📈 خبرة: {years}"] if (years := experience_name(user)) else []),
         *([f"🕒 {work}"] if (work := work_names(user)) else []),
         "📬 وصلك آخر 7 أيام: " + (jobs_count(received) if received else "لسه مفيش"),
     ]
     first = button(LATEST, "latest", BLUE) if active else button("▶️ شغّل الوظايف", "resume", GREEN)
     return "\n".join(lines), keyboard(
+        [button("⚡ كمّل تفعيل حسابك", "setup", GREEN)] if user["setup"] is not None else [],
         [first],
         [button(MINE, "mine"), button(ADD, "sec")],
         [button(SAVED, "saved"), button(APPLIED, "applied")],
-        [button(PLACE, "pl"), button(SETTINGS, "set")],
-        [button(WORK, "work"), button("❓ المساعدة", "help")],
+        [button(PLACE, "pl"), button(EXP, "exp")],
+        [button(WORK, "work"), button(SETTINGS, "set")],
+        [button("❓ المساعدة", "help")],
     )
 
 
@@ -189,7 +207,8 @@ async def settings_screen(user_id: int, db: Database) -> View:
         [button("⏸ إيقاف الوظايف", "stop") if active else button("▶️ تشغيل الوظايف", "resume", GREEN)],
         [button("✅ الإعلانات العامة" if general else "⬜ الإعلانات العامة", "gen", GREEN if general else None)],
         [button("✅ ساعات الهدوء" if quiet else "⬜ ساعات الهدوء", "quiet", GREEN if quiet else None)],
-        [button(PLACE, "pl"), button(WORK, "work")],
+        [button(PLACE, "pl"), button(EXP, "exp")],
+        [button(WORK, "work"), button("🪄 ضبط خطوة بخطوة", "setup")],
         [button("🗑 حذف بياناتي", "del", RED)],
         [button("🏠 الرئيسية", "home")],
     )
@@ -224,23 +243,57 @@ async def work_screen(user_id: int, db: Database) -> View:
         return button(("✅ " if on else "⬜ ") + name, f"work:{key}", GREEN if on else None)
 
     text = (
-        "<b>🕒 الخبرة ونوع الشغل</b>\n\n"
-        "<b>معنديش خبرة:</b> <i>بنخبي الوظايف اللي طالبة خبرة.</i>\n\n"
-        "<b>نوع الشغل:</b> <i>اختار اللي يناسبك. إعلانات كتير مش بتكتب النوع، فهتوصلك برضه عشان متفوتكش فرصة، "
+        "<b>🕒 نوع الشغل</b>\nاختار اللي يناسبك، أو سيبهم فاضيين لو أي نوع ينفعك.\n\n"
+        "<i>إعلانات كتير مش بتكتب النوع، فهتوصلك برضه عشان متفوتكش فرصة، "
         "وبنخبي اللي مكتوب فيها فول تايم.</i>"
     )
-    rows = [
-        [check(user["no_experience"], "معنديش خبرة", "no_exp")],
-        *grid([check(k in user["work"], name, k) for k, name in WORK_TYPES.items()]),
-    ]
+    rows = grid([check(k in user["work"], name, k) for k, name in WORK_TYPES.items()])
     if user["work"]:
         text += "\n\n<b>المكتوب صراحة بس:</b> <i>هيوصلك اللي كاتب النوع اللي اخترته بس، والعدد هيقل كتير.</i>"
         rows.append([check(user["work_strict"], "المكتوب صراحة بس", "strict")])
-    if work_names(user):
-        passing, total = await db.work_effect(user_id)
-        if total:
-            text += f"\n\n📊 بالاختيارات دي، كان هيناسبك <b>{passing}</b> من {total} في تخصصاتك آخر 7 أيام."
-    return text, keyboard(*rows, [button("🏠 الرئيسية", "home")])
+    return text + await filter_effect(user, db), keyboard(*rows, [button("🏠 الرئيسية", "home")])
+
+
+async def filter_effect(user, db: Database) -> str:
+    """What the experience and work choices leave, so nobody hides everything without knowing."""
+    if user["experience"] is None and not user["work"]:
+        return ""
+    passing, total = await db.work_effect(user["id"])
+    if not total:
+        return ""
+    return f"\n\n📊 باختياراتك، كان هيناسبك <b>{passing}</b> من {total} في تخصصاتك آخر 7 أيام."
+
+
+async def experience_screen(user_id: int, db: Database) -> View:
+    user = await db.user(user_id)
+
+    def option(value: int | None, name: str) -> Button:
+        on = user["experience"] == value
+        return button(("✅ " if on else "⬜ ") + name, f"exp:{'any' if value is None else value}", GREEN if on else None)
+
+    return (
+        "<b>📈 سنين الخبرة</b>\nعندك خبرة قد إيه؟\n\n"
+        "<i>بنخبي الوظايف اللي طالبة خبرة أكتر من اللي عندك. الإعلان اللي مش كاتب الخبرة بيوصلك عادي.</i>"
+        + await filter_effect(user, db),
+        keyboard(*grid([option(v, n) for v, n in EXPERIENCE.items()]), [option(None, "مش عايز أحدد")],
+                 [button("🏠 الرئيسية", "home")]),
+    )
+
+
+async def alerts_screen(user_id: int, db: Database) -> View:
+    """The two switches of the settings screen, for the guided setup."""
+    user = await db.user(user_id)
+    general, quiet = user["include_general"], user["quiet"]
+    return (
+        "<b>🔔 الإشعارات</b>\n\n"
+        "<b>ساعات الهدوء:</b> <i>من 11 بالليل لـ 8 الصبح مفيش رسايل، والوظايف بتوصلك الصبح.</i>\n\n"
+        "<b>الإعلانات العامة:</b> <i>إعلانات في مجالك من غير تحديد التخصص، زي «مطلوب مهندسين». "
+        "شغّلها لو عايز فرص أكتر.</i>",
+        keyboard(
+            [button(("✅" if quiet else "⬜") + " ساعات الهدوء", "quiet", GREEN if quiet else None)],
+            [button(("✅" if general else "⬜") + " الإعلانات العامة", "gen", GREEN if general else None)],
+        ),
+    )
 
 
 def job_list(title: str, empty: str, jobs: list, page: int, action: str) -> View:
@@ -349,7 +402,9 @@ async def search_screen(user_id: int, text: str, db: Database, taxonomy: Taxonom
     return f"🔍 نتايج «{escape(text[:40])}»\nاختار اللي يناسبك:", keyboard(*rows, *after)
 
 
-async def done_screen(user_id: int, db: Database, settings: Settings, taxonomy: Taxonomy) -> View:
+async def done_screen(
+    user_id: int, db: Database, settings: Settings, taxonomy: Taxonomy, title: str = "✅ اختياراتك اتحفظت"
+) -> View:
     topics = await db.topics(user_id)
     user = await db.user(user_id)
     active = user["state"] == "active"
@@ -362,7 +417,7 @@ async def done_screen(user_id: int, db: Database, settings: Settings, taxonomy: 
     else:
         tail, first = "أول ما تنزل وظيفة مناسبة هتوصلك هنا. 🔔", None
     return (
-        f"<b>✅ اختياراتك اتحفظت</b>\n\n{summary(topics, taxonomy)}\n📍 {place_names(user['places'])}\n\n{tail}",
+        f"<b>{title}</b>\n\n{summary(topics, taxonomy)}\n📍 {place_names(user['places'])}\n\n{tail}",
         keyboard([first] if first else [], [button("📍 حدد محافظتك", "pl")] if not user["places"] else [],
                  [button(ADD, "sec"), button(MINE, "mine")], [button("🏠 الرئيسية", "home")]),
     )

@@ -7,6 +7,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import BotCommand, CallbackQuery, LinkPreviewOptions, Message, ReplyKeyboardRemove
 
 from . import screens as ui
+from . import setup
 from .admin import build_admin_router
 from .config import Settings
 from .db import Database
@@ -24,7 +25,9 @@ COMMANDS = [
     BotCommand(command="saved", description="الوظايف المحفوظة"),
     BotCommand(command="applied", description="الوظايف اللي قدّمت عليها"),
     BotCommand(command="places", description="المحافظات"),
-    BotCommand(command="work", description="الخبرة ونوع الشغل"),
+    BotCommand(command="experience", description="سنين الخبرة"),
+    BotCommand(command="work", description="نوع الشغل"),
+    BotCommand(command="setup", description="ضبط الحساب خطوة بخطوة"),
     BotCommand(command="settings", description="الإعدادات"),
     BotCommand(command="stop", description="إيقاف الوظايف"),
     BotCommand(command="help", description="المساعدة"),
@@ -133,6 +136,15 @@ def build_router() -> Router:
     async def places(message: Message, db: Database):
         await reply(message, await ui.places_screen(message.from_user.id, db))
 
+    @user.message(Command("setup"))
+    async def guided_setup(message: Message, db: Database, settings: Settings, taxonomy: Taxonomy):
+        view, _ = await setup.press(message.from_user.id, message.from_user.first_name, "", db, settings, taxonomy)
+        await reply(message, view)
+
+    @user.message(Command("experience"))
+    async def experience(message: Message, db: Database):
+        await reply(message, await ui.experience_screen(message.from_user.id, db))
+
     @user.message(Command("work"))
     async def work(message: Message, db: Database):
         await reply(message, await ui.work_screen(message.from_user.id, db))
@@ -167,7 +179,12 @@ def build_router() -> Router:
 
     @user.message(F.text, ~F.text.startswith("/"))
     async def search(message: Message, db: Database, taxonomy: Taxonomy):
-        await reply(message, await ui.search_screen(message.from_user.id, message.text, db, taxonomy))
+        uid = message.from_user.id
+        view = await ui.search_screen(uid, message.text, db, taxonomy)
+        state = (await db.user(uid))["setup"]
+        if setup.in_step(state, "sec"):
+            view = setup.wrap(view, state, bool(await db.topics(uid)))
+        await reply(message, view)
 
     @user.message()
     async def anything_else(message: Message):
@@ -242,10 +259,12 @@ def build_router() -> Router:
     async def menu(query: CallbackQuery, bot: Bot, db: Database, settings: Settings, taxonomy: Taxonomy):
         uid = query.from_user.id
         action, _, arg = (query.data or "").partition(":")
-        await db.user(uid)
+        step = (await db.user(uid))["setup"]
         note = None
 
-        if action == "sec":
+        if action == "setup":
+            view, note = await setup.press(uid, query.from_user.first_name, arg, db, settings, taxonomy)
+        elif action == "sec":
             view = await ui.sectors_screen(uid, db, taxonomy)
         elif action == "s" and arg in taxonomy.sectors:
             view = await ui.sector_screen(uid, arg, db, taxonomy)
@@ -278,9 +297,13 @@ def build_router() -> Router:
                 await db.set_places(uid, None if arg == "all" else arg)
             view = await ui.places_screen(uid, db)
         elif action == "work":
-            if arg in ("no_exp", "strict", *ui.WORK_TYPES):
+            if arg in ("strict", *ui.WORK_TYPES):
                 await db.toggle_work(uid, arg)
             view = await ui.work_screen(uid, db)
+        elif action == "exp":
+            if arg == "any" or arg in map(str, ui.EXPERIENCE):
+                await db.set_experience(uid, None if arg == "any" else int(arg))
+            view = await ui.experience_screen(uid, db)
         elif action in ("set", "gen", "quiet", "stop"):
             if action == "gen":
                 await db.toggle_general(uid)
@@ -289,7 +312,7 @@ def build_router() -> Router:
             elif action == "stop":
                 await db.deactivate(uid)
                 note = "⏸ الوظايف اتوقفت"
-            view = await ui.settings_screen(uid, db)
+            view = await (ui.alerts_screen if setup.in_step(step, action) else ui.settings_screen)(uid, db)
         elif action == "del":
             view = ui.delete_screen()
         elif action == "help":
@@ -300,6 +323,11 @@ def build_router() -> Router:
                 note = "🟢 الوظايف اشتغلت"
             view = await ui.home(uid, query.from_user.first_name, db, taxonomy)
 
+        if setup.in_step(step, action):
+            if action == "exp" and arg:  # one answer is enough: go straight on
+                view, note = await setup.move(uid, setup.REVIEW if step > setup.EDITING else step + 1, db, taxonomy)
+            else:
+                view = setup.wrap(view, step, bool(await db.topics(uid)))
         await ack(query, note)
         await show(query, bot, *view)
 

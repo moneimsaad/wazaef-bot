@@ -63,7 +63,7 @@ async def drain(db, sender):
 
 
 async def subscribe(feed, make, user, *topics):
-    await feed(make.text(user, "/start"), *(make.press(user, f"t:{t}") for t in topics))
+    await feed(make.text(user, "/start"), make.press(user, "setup:later"), *(make.press(user, f"t:{t}") for t in topics))
 
 
 def jobs(tg, user):
@@ -105,7 +105,7 @@ async def test_whole_domain_minus_one_then_cleared(feed, make, post, db, sender,
 async def test_levels(feed, make, post, db, sender, tg):
     await subscribe(feed, make, 1, R)
     await subscribe(feed, make, 2, FRONTEND)
-    await feed(make.text(3, "/start"), make.press(3, f"w:{PROGRAMMING}"))
+    await feed(make.text(3, "/start"), make.press(3, "setup:later"), make.press(3, f"w:{PROGRAMMING}"))
     await post("مطلوب Frontend Developer\nhr@acme.com")  # no framework named
     await post("مطلوب مبرمج\nhr@acme.com")  # domain only
     await drain(db, sender)
@@ -331,7 +331,7 @@ async def test_every_reachable_button_works(feed, make, tg, db, taxonomy):
     seen, queue = set(), list(pressed(tg.last_view()))
     while queue:
         data = queue.pop()
-        if data in seen or data.startswith(("t:", "w:", "x:", "pl:", "work:")) or data in ("delete", "cleared"):
+        if data in seen or data.startswith(("t:", "w:", "x:", "pl:", "work:", "exp:", "setup")) or data in ("delete", "cleared"):
             continue
         seen.add(data)
         before = len(tg.calls)
@@ -359,7 +359,8 @@ async def test_unknown_or_old_buttons_are_harmless(feed, make, tg, db):
 
 async def test_first_time_journey(feed, make, tg, db):
     await feed(make.text(1, "/start"))
-    assert "أهلًا" in tg.last_view().text and "sec" in pressed(tg.last_view())
+    assert "أهلًا" in tg.last_view().text and "setup" in pressed(tg.last_view())
+    await feed(make.press(1, "setup:later"))
     await feed(make.press(1, "sec"))
     assert "الخطوة 1" in tg.last_view().text and "done" not in pressed(tg.last_view())
     await feed(make.press(1, "s:tech"))
@@ -480,22 +481,98 @@ async def test_governorate_filter(feed, make, post, db, sender, tg):
     assert (await db.user(2))["places"] == []
 
 
+def labels(view):
+    return " ".join(b.text for row in view.reply_markup.inline_keyboard for b in row)
+
+
+async def test_guided_setup_from_start_to_finish(feed, make, post, db, sender, tg):
+    async def press(data):
+        assert data in pressed(tg.last_view()), (data, pressed(tg.last_view()))  # only buttons really on screen
+        await feed(make.press(1, data))
+        return tg.last_view()
+
+    await feed(make.text(1, "/start"))
+    view = await press("setup")
+    assert "الخطوة 1 من 5" in view.text and "من 3" not in view.text
+    assert not {"home", "done", "setup:to:2"} & set(pressed(view))  # no way on without a specialty
+    await press("s:office")
+    view = await press("d:f58")
+    assert "الخطوة 1 من 5" in view.text and "s:office" in pressed(view)
+    view = await press("t:f58.s7")
+    assert "setup:to:2" in pressed(view)
+    await post("مطلوب محاسب\nhr@a.com")
+    await drain(db, sender)
+    assert jobs(tg, 1) == []  # nothing interrupts the steps
+    assert "الخطوة 2 من 5" in (await press("setup:to:2")).text
+    assert "✅ القاهرة" in labels(await press("pl:cairo"))
+    assert "الخطوة 3 من 5" in (await press("setup:to:3")).text
+    assert "الخطوة 4 من 5" in (await press("exp:2")).text  # one answer moves on
+    assert "✅ بارت تايم" in labels(await press("work:part"))
+    assert "الخطوة 5 من 5" in (await press("setup:to:5")).text
+    assert "✅ ساعات الهدوء" in labels(await press("quiet"))
+    view = await press("setup:to:6")
+    for part in ("محاسب عام", "القاهرة", "سنة لسنتين", "بارت تايم", "ساعات الهدوء:</b> شغالة", "وظيفة واحدة"):
+        assert part in view.text
+    view = await press("setup:edit:3")
+    assert "تعديل" in view.text and "setup:to:6" in pressed(view)
+    assert "معنديش خبرة" in (await press("exp:0")).text  # back at the review
+    await press("setup:edit:1")
+    await press("s:office")
+    await press("setup:to:6")
+    view = await press("setup:done")
+    assert "حسابك اتفعّل" in view.text and (await db.user(1))["setup"] is None
+    await press("latest")
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 1
+    await feed(make.press(1, "setup:to:3"))  # a stale button does not reopen it
+    assert (await db.user(1))["setup"] is None and "الرئيسية" in tg.last_view().text
+    await feed(make.press(1, "set"))
+    assert "الخطوة 1 من 5" in (await press("setup")).text  # and it can be run again
+
+
+async def test_setup_double_taps_and_shortcuts(feed, make, db, tg):
+    await feed(make.text(1, "/start"), make.press(1, "setup"), make.press(1, "setup:to:4"), make.press(1, "setup:done"))
+    assert "الخطوة 1 من 5" in tg.last_view().text and any("تخصص واحد" in (a or "") for a in tg.alerts())
+    await feed(make.text(1, "محاسب"))  # typing the job works inside the step
+    assert "الخطوة 1 من 5" in tg.last_view().text
+    await feed(make.press(1, "t:f58.s7"), make.press(1, "setup:to:2"), make.press(1, "setup:to:2"))
+    assert "الخطوة 2 من 5" in tg.last_view().text
+    await feed(make.press(1, "setup:to:99"), make.press(1, "setup:edit:6"), make.press(1, "setup:junk"))
+    assert (await db.user(1))["setup"] == 2
+
+
+async def test_setup_left_halfway(feed, make, post, db, sender, tg):
+    await feed(make.text(1, "/start"), make.press(1, "setup"), make.press(1, f"t:{R}"), make.press(1, "setup:to:2"),
+               make.press(1, "setup:later"))
+    assert "كمّل تفعيل" in labels(tg.last_view())
+    await post(REACT.format(1))
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 1  # put aside: jobs come
+    await feed(make.press(1, "setup"))
+    assert "الخطوة 2 من 5" in tg.last_view().text  # goes on from the same step
+    await db.pool.execute("UPDATE users SET created_at = now() - interval '2 hours'")
+    await post(REACT.format(2))
+    await drain(db, sender)
+    assert len(jobs(tg, 1)) == 2  # simply left: jobs come after an hour
+
+
 async def test_work_filter(feed, make, post, db, sender, tg):
-    choices = {1: [], 2: ["no_exp"], 3: ["part"], 4: ["part", "strict"], 5: ["remote", "strict"]}
+    choices = {1: [], 2: ["exp:0"], 3: ["work:part"], 4: ["work:part", "work:strict"], 5: ["work:remote", "work:strict"],
+               6: ["exp:2"]}
     for user, keys in choices.items():
         await subscribe(feed, make, user, R)
-        await feed(*(make.press(user, f"work:{k}") for k in keys))
-    ads = ["خبرة سنتين", "بدون خبرة", "فول تايم", "بارت تايم", "شغل من البيت", "براتب مجزي"]
+        await feed(*(make.press(user, k) for k in keys))
+    ads = ["خبرة سنتين", "خبرة 3 سنين", "بدون خبرة", "فول تايم", "بارت تايم", "شغل من البيت", "براتب مجزي"]
     for ad in ads:
         await post(f"مطلوب React Developer\n{ad}\nhr@a.com")
     await drain(db, sender)
     got = {u: {ad for ad in ads if any(f"\n{ad}\n" in t for t in jobs(tg, u))} for u in choices}
     everything = set(ads)
-    assert got == {1: everything, 2: everything - {"خبرة سنتين"}, 3: everything - {"فول تايم"},
-                   4: {"بارت تايم"}, 5: {"شغل من البيت"}}
+    assert got == {1: everything, 2: everything - {"خبرة سنتين", "خبرة 3 سنين"}, 3: everything - {"فول تايم"},
+                   4: {"بارت تايم"}, 5: {"شغل من البيت"}, 6: everything - {"خبرة 3 سنين"}}
     assert any("🕒 بارت تايم" in t for t in jobs(tg, 1))
     await feed(make.text(4, "/work"))
-    assert "<b>1</b> من 6" in tg.last_view().text and pressed(tg.last_view())["work:strict"].startswith("✅")
+    assert "<b>1</b> من 7" in tg.last_view().text and pressed(tg.last_view())["work:strict"].startswith("✅")
     await feed(make.press(4, "latest"))
     await drain(db, sender)
     assert len(jobs(tg, 4)) == 1  # "latest" respects it too

@@ -39,6 +39,7 @@ async def stats_card(db: Database):
         "<b>المشتركين</b>\n"
         f"نشط: {s['active']} (منهم {s['no_topics']} من غير تخصص)\n"
         f"جداد آخر 24 ساعة: {s['joined']}\n"
+        f"لسه مكملوش التفعيل: {s['unfinished']}\n"
         f"متوقف: {s['stopped']}\n"
         f"حظر البوت: {s['blocked']}\n\n"
         "<b>آخر 24 ساعة</b>\n"

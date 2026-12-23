@@ -40,7 +40,7 @@ async def import_state(state: dict, db: Database, taxonomy: Taxonomy) -> list[st
             continue
         keys, lost = choices(sub, taxonomy)
         is_new = await db.pool.fetchval(
-            "INSERT INTO users (id, state) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING true",
+            "INSERT INTO users (id, state, setup) VALUES ($1, $2, NULL) ON CONFLICT DO NOTHING RETURNING true",
             user_id, "active" if sub.get("active") else "stopped",
         )
         if not is_new:

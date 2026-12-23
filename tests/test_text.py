@@ -1,7 +1,7 @@
 import pytest
 
 from jobsbot.places import PLACES
-from jobsbot.traits import find_traits
+from jobsbot.traits import find_traits, find_years
 
 from jobsbot.render import job_message, whatsapp
 from jobsbot.textnorm import broken_rule, extract_contacts, fingerprint
@@ -102,7 +102,7 @@ def test_fingerprint_ignores_decoration():
 
 
 def test_long_job_fits_and_keeps_contact(taxonomy):
-    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None, "places": [], "traits": []}
+    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None, "places": [], "traits": [], "min_years": None}
     text = job_message(job, ["f9.s1.c1"], taxonomy)
     assert "01012345678" in text and "…" in text
     from html import unescape
@@ -143,3 +143,14 @@ def test_places(ad, places):
 ])
 def test_traits(ad, traits):
     assert find_traits(ad) == traits
+
+
+@pytest.mark.parametrize("ad, years", [
+    ("مراجع حسابات ( خبرة لاتقل عن ٣ سنوات )", 3), ("محاسب عام (بكالوريوس تجارة، خبرة 3-4 سنين، السن حتى 30)", 3),
+    ("مهندس بخبرة 2 إلى 6 سنوات", 2), ("بخبرة لا تقل عن سنة للانضمام لمكتب", 1), ("خبرة سنتين", 2), ("خبرة 5+ سنين", 5),
+    ("خبرة ثلاث سنوات", 3), ("3 years of experience", 3), ("Experience: 4 years", 4), ("5 سنوات خبرة في المجال", 5),
+    ("خبرة فنادق، السن 20-35 سنة", 1), ("السن حتى 30 سنة خبرة فنادق", 1), ("خبرة والسن 25 سنة", 1), ("خبرة حتى 5 سنوات", 1),
+    ("خبرة محاسب عام", 1), ("بدون خبرة", 0), ("يفضل خبرة 3 سنوات", None), ("محاسب", None), ("العمر 25 سنة", None),
+])
+def test_years_of_experience(ad, years):
+    assert find_years(ad) == years

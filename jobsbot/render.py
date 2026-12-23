@@ -27,7 +27,7 @@ def job_message(job, topics, taxonomy: Taxonomy) -> str:
         parts.append(f"🏷 <i>{escape(fields)}</i>")
     if job["places"]:
         parts.append(f"📍 {PLACES.label(job['places'][:4])}")
-    if traits := traits_label(job["traits"]):
+    if traits := traits_label(job["traits"], job["min_years"]):
         parts.append(f"🕒 {traits}")
     if rest.strip():
         parts += ["", escape(rest.strip())]

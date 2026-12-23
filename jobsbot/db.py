@@ -24,8 +24,10 @@ MATCH = """(starts_with(jt.topic || '.', ut.topic || '.')
 PLACE = "(u.places = '{}' OR j.places = '{}' OR 'remote' = ANY(j.places) OR u.places && j.places)"
 # Does job j suit what user u said about experience and working time? An ad that says
 # nothing passes, unless the user wants only ads that state it.
-WORK = """(NOT (u.no_experience AND 'exp' = ANY(j.traits))
+WORK = """(COALESCE(j.min_years, 0) <= COALESCE(u.experience, 99)
            AND (u.work = '{}' OR u.work && j.traits OR NOT u.work_strict AND NOT 'full' = ANY(j.traits)))"""
+# Nothing interrupts a new user during the guided setup. Whoever leaves it halfway is served after an hour.
+SETTLED = "(u.setup IS NULL OR u.setup < 0 OR u.created_at < now() - interval '1 hour')"
 QUIET_NOW = "extract(hour FROM now() AT TIME ZONE 'Africa/Cairo') NOT BETWEEN 8 AND 22"  # 23:00 to 08:00
 
 # Published, still fresh jobs that suit user $1 and did not reach them. $2 = days.
@@ -51,6 +53,7 @@ class NewJob:
     posted_at: datetime
     places: list[str]
     traits: list[str]
+    min_years: int | None
 
 
 class Database:
@@ -176,11 +179,11 @@ class Database:
                 status = "published"
             job_id = await con.fetchval(
                 """INSERT INTO jobs (source_chat_id, source_message_id, source_url, body, contacts, fingerprint,
-                                     status, review_reason, posted_at, places, traits, published_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $7 = 'published' THEN $9::timestamptz END)
+                                     status, review_reason, posted_at, places, traits, min_years, published_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CASE WHEN $7 = 'published' THEN $9::timestamptz END)
                    ON CONFLICT (source_chat_id, source_message_id) DO NOTHING RETURNING id""",
                 job.chat_id, job.message_id, job.url, job.body, job.contacts, job.fingerprint,
-                status, job.review_reason, job.posted_at, job.places, job.traits,
+                status, job.review_reason, job.posted_at, job.places, job.traits, job.min_years,
             )
             if job_id is None:
                 return None, "seen"
@@ -199,7 +202,7 @@ class Database:
         result = await con.execute(
             f"""INSERT INTO deliveries (user_id, job_id)
                SELECT u.id, $1 FROM users u JOIN jobs j ON j.id = $1
-               WHERE u.state = 'active' AND {PLACE} AND {WORK} AND EXISTS (
+               WHERE u.state = 'active' AND {SETTLED} AND {PLACE} AND {WORK} AND EXISTS (
                    SELECT 1 FROM user_topics ut JOIN job_topics jt ON jt.job_id = $1 AND {MATCH}
                    WHERE ut.user_id = u.id)
                ON CONFLICT DO NOTHING""",
@@ -237,10 +240,9 @@ class Database:
         )
 
     async def toggle_work(self, user_id: int, key: str) -> None:
-        """key: no_exp, strict, or a working time."""
-        column = {"no_exp": "no_experience", "strict": "work_strict"}.get(key)
-        if column:
-            await self.pool.execute(f"UPDATE users SET {column} = NOT {column} WHERE id = $1", user_id)
+        """key: strict, or a working time."""
+        if key == "strict":
+            await self.pool.execute("UPDATE users SET work_strict = NOT work_strict WHERE id = $1", user_id)
         else:
             await self.pool.execute(
                 """UPDATE users SET work = CASE WHEN $2 = ANY(work) THEN array_remove(work, $2) ELSE work || $2 END
@@ -248,7 +250,7 @@ class Database:
             )
 
     async def work_effect(self, user_id: int) -> tuple[int, int]:
-        """(jobs of the last 7 days that pass the work filter, all that suit the topics and places)."""
+        """(jobs of the last 7 days that pass the experience and work filters, all that suit the topics and places)."""
         row = await self.pool.fetchrow(
             f"""SELECT count(*) FILTER (WHERE {WORK}) AS passing, count(*) AS total
                 FROM jobs j JOIN users u ON u.id = $1
@@ -258,6 +260,12 @@ class Database:
         )
         return row["passing"], row["total"]
 
+    async def set_experience(self, user_id: int, years: int | None) -> None:
+        await self.pool.execute("UPDATE users SET experience = $2 WHERE id = $1", user_id, years)
+
+    async def set_setup(self, user_id: int, state: int | None) -> None:
+        await self.pool.execute("UPDATE users SET setup = $2 WHERE id = $1", user_id, state)
+
     async def toggle_quiet(self, user_id: int) -> None:
         await self.pool.execute("UPDATE users SET quiet = NOT quiet WHERE id = $1", user_id)
 
@@ -266,7 +274,7 @@ class Database:
     async def received_job(self, user_id: int, job_id: int) -> asyncpg.Record | None:
         """A job this user received, with what they did with it."""
         return await self.pool.fetchrow(
-            """SELECT j.id AS job_id, j.status, j.body, j.contacts, j.source_url, j.places, j.traits,
+            """SELECT j.id AS job_id, j.status, j.body, j.contacts, j.source_url, j.places, j.traits, j.min_years,
                       ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics,
                       EXISTS (SELECT 1 FROM saved WHERE user_id = $1 AND job_id = j.id) AS saved,
                       EXISTS (SELECT 1 FROM applications WHERE user_id = $1 AND job_id = j.id) AS applied
@@ -277,7 +285,7 @@ class Database:
     async def public_job(self, job_id: int) -> asyncpg.Record | None:
         """A published job opened from a shared link, by anyone."""
         return await self.pool.fetchrow(
-            """SELECT j.id AS job_id, j.body, j.contacts, j.source_url, j.places, j.traits,
+            """SELECT j.id AS job_id, j.body, j.contacts, j.source_url, j.places, j.traits, j.min_years,
                       ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics,
                       (extract(epoch FROM now() - j.published_at) / 86400)::int AS days
                FROM jobs j WHERE j.id = $1 AND j.status = 'published'""", job_id
@@ -403,7 +411,7 @@ class Database:
                    FROM due WHERE d.user_id = due.user_id AND d.job_id = due.job_id
                    RETURNING d.user_id, d.job_id, d.attempts
                )
-               SELECT t.user_id, t.job_id, t.attempts, j.places, j.traits, j.body, j.contacts, j.source_url,
+               SELECT t.user_id, t.job_id, t.attempts, j.places, j.traits, j.min_years, j.body, j.contacts, j.source_url,
                       ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics
                FROM taken t JOIN jobs j ON j.id = t.job_id""",
             float(LEASE_SECONDS),
@@ -531,6 +539,7 @@ class Database:
         return await self.pool.fetchrow(
             """SELECT (SELECT count(*) FROM users WHERE state = 'active') AS active,
                       (SELECT count(*) FROM users WHERE created_at > now() - interval '1 day') AS joined,
+                      (SELECT count(*) FROM users WHERE state = 'active' AND setup IS NOT NULL) AS unfinished,
                       (SELECT count(*) FROM users WHERE state = 'stopped') AS stopped,
                       (SELECT count(*) FROM users WHERE state = 'blocked') AS blocked,
                       (SELECT count(*) FROM users u WHERE state = 'active' AND NOT EXISTS

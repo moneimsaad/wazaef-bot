@@ -7,6 +7,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .places import PLACES
 from .taxonomy import Taxonomy
+from .traits import label as traits_label
 
 BODY_LIMIT = 3000
 _WHATSAPP_LINE = re.compile(r"^[^\w\n]*واتساب\s*:\s*(?:https?://)?wa\.me/\S+\s*$", re.MULTILINE)
@@ -26,6 +27,8 @@ def job_message(job, topics, taxonomy: Taxonomy) -> str:
         parts.append(f"🏷 <i>{escape(fields)}</i>")
     if job["places"]:
         parts.append(f"📍 {PLACES.label(job['places'][:4])}")
+    if traits := traits_label(job["traits"]):
+        parts.append(f"🕒 {traits}")
     if rest.strip():
         parts += ["", escape(rest.strip())]
     # Links hidden behind words, or contacts that fell in the cut part.

@@ -1,6 +1,7 @@
 import pytest
 
 from jobsbot.places import PLACES
+from jobsbot.traits import find_traits
 
 from jobsbot.render import job_message, whatsapp
 from jobsbot.textnorm import broken_rule, extract_contacts, fingerprint
@@ -101,7 +102,7 @@ def test_fingerprint_ignores_decoration():
 
 
 def test_long_job_fits_and_keeps_contact(taxonomy):
-    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None, "places": []}
+    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None, "places": [], "traits": []}
     text = job_message(job, ["f9.s1.c1"], taxonomy)
     assert "01012345678" in text and "…" in text
     from html import unescape
@@ -129,3 +130,16 @@ def test_every_domain_is_in_one_sector(taxonomy):
 ])
 def test_places(ad, places):
     assert PLACES.find(ad) == places
+
+
+@pytest.mark.parametrize("ad, traits", [
+    ("محاسب خبرة لا تقل عن 3 سنوات", ["exp"]), ("مهندس بخبرة سابقة", ["exp"]), ("Senior Sales", ["exp"]),
+    ("كول سنتر بدون خبرة", ["no_exp"]), ("الخبرة مش شرط", ["no_exp"]), ("بخبرة أو بدون خبرة", ["no_exp"]),
+    ("لا يشترط وجود خبرة", ["no_exp"]), ("حديثي التخرج", ["no_exp"]), ("Fresh Graduates", ["no_exp"]),
+    ("يفضل وجود خبرة", []), ("مطلوب خبير تجميل", []), ("Fresh juice bar", []), ("محاسب", []),
+    ("بارت تايم أو فول تايم", ["full", "part"]), ("Part-Time job", ["part"]), ("دوام كامل", ["full"]),
+    ("متاح للطلبة", ["student"]), ("غير متاح للطلبة", []), ("مدرس لغة شرح للطلاب", []), ("موظف شؤون طلاب جامعة", []),
+    ("شغل من البيت", ["remote"]), ("experience@acme.com", []),
+])
+def test_traits(ad, traits):
+    assert find_traits(ad) == traits

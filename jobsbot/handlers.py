@@ -24,6 +24,7 @@ COMMANDS = [
     BotCommand(command="saved", description="الوظايف المحفوظة"),
     BotCommand(command="applied", description="الوظايف اللي قدّمت عليها"),
     BotCommand(command="places", description="المحافظات"),
+    BotCommand(command="work", description="الخبرة ونوع الشغل"),
     BotCommand(command="settings", description="الإعدادات"),
     BotCommand(command="stop", description="إيقاف الوظايف"),
     BotCommand(command="help", description="المساعدة"),
@@ -131,6 +132,10 @@ def build_router() -> Router:
     @user.message(F.text == ui.PLACE)
     async def places(message: Message, db: Database):
         await reply(message, await ui.places_screen(message.from_user.id, db))
+
+    @user.message(Command("work"))
+    async def work(message: Message, db: Database):
+        await reply(message, await ui.work_screen(message.from_user.id, db))
 
     @user.message(Command("settings"))
     @user.message(F.text == ui.SETTINGS)
@@ -272,6 +277,10 @@ def build_router() -> Router:
             if arg == "all" or arg in PLACES.names:
                 await db.set_places(uid, None if arg == "all" else arg)
             view = await ui.places_screen(uid, db)
+        elif action == "work":
+            if arg in ("no_exp", "strict", *ui.WORK_TYPES):
+                await db.toggle_work(uid, arg)
+            view = await ui.work_screen(uid, db)
         elif action in ("set", "gen", "quiet", "stop"):
             if action == "gen":
                 await db.toggle_general(uid)

@@ -13,6 +13,7 @@ from .config import Settings
 from .db import Database
 from .places import PLACES
 from .taxonomy import Node, Taxonomy, parent
+from .traits import WORK as WORK_TYPES
 
 View = tuple[str, InlineKeyboardMarkup]
 
@@ -22,6 +23,7 @@ SEARCH_TIP = "💡 أسرع طريقة: اكتب شغلك في رسالة، زي
 
 LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "📝 إضافة تخصص", "⚙️ الإعدادات"
 SAVED, APPLIED, PLACE = "⭐ المحفوظة", "📮 تقديماتي", "📍 المحافظة"
+WORK = "🕒 نوع الشغل"
 
 HELP = (
     "<b>❓ إزاي البوت بيشتغل</b>\n\n"
@@ -35,6 +37,7 @@ HELP = (
     "/saved الوظايف المحفوظة\n"
     "/applied الوظايف اللي قدّمت عليها\n"
     "/places المحافظات\n"
+    "/work الخبرة ونوع الشغل\n"
     "/settings الإعدادات\n"
     "/channel القناة\n"
     "/stop إيقاف الوظايف\n"
@@ -103,6 +106,11 @@ def place_names(keys: list[str]) -> str:
     return PLACES.label(keys[:4]) + (f" و{len(keys) - 4} كمان" if len(keys) > 4 else "")
 
 
+def work_names(user) -> str:
+    names = (["معنديش خبرة"] if user["no_experience"] else []) + [WORK_TYPES[k] for k in user["work"]]
+    return "، ".join(names)
+
+
 def summary(topics: set[str], taxonomy: Taxonomy, limit: int = 12) -> str:
     """Choices grouped by domain, one line each."""
     lines = []
@@ -148,6 +156,7 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
         "🟢 الوظايف شغالة" if active else "⏸ الوظايف متوقفة",
         f"🎯 عندك {choices_count(len(topics))}",
         f"📍 {place_names(user['places'])}",
+        *([f"🕒 {work}"] if (work := work_names(user)) else []),
         "📬 وصلك آخر 7 أيام: " + (jobs_count(received) if received else "لسه مفيش"),
     ]
     first = button(LATEST, "latest", BLUE) if active else button("▶️ شغّل الوظايف", "resume", GREEN)
@@ -156,7 +165,7 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
         [button(MINE, "mine"), button(ADD, "sec")],
         [button(SAVED, "saved"), button(APPLIED, "applied")],
         [button(PLACE, "pl"), button(SETTINGS, "set")],
-        [button("❓ المساعدة", "help")],
+        [button(WORK, "work"), button("❓ المساعدة", "help")],
     )
 
 
@@ -180,7 +189,8 @@ async def settings_screen(user_id: int, db: Database) -> View:
         [button("⏸ إيقاف الوظايف", "stop") if active else button("▶️ تشغيل الوظايف", "resume", GREEN)],
         [button("✅ الإعلانات العامة" if general else "⬜ الإعلانات العامة", "gen", GREEN if general else None)],
         [button("✅ ساعات الهدوء" if quiet else "⬜ ساعات الهدوء", "quiet", GREEN if quiet else None)],
-        [button(PLACE, "pl"), button("🗑 حذف بياناتي", "del", RED)],
+        [button(PLACE, "pl"), button(WORK, "work")],
+        [button("🗑 حذف بياناتي", "del", RED)],
         [button("🏠 الرئيسية", "home")],
     )
 
@@ -205,6 +215,32 @@ async def places_screen(user_id: int, db: Database) -> View:
         "<i>الشغل من البيت، والإعلانات اللي مكانها مش مكتوب، بيوصلوك في كل الأحوال.</i>",
         keyboard([everywhere], *(buttons[i:i + 3] for i in range(0, len(buttons), 3)), [button("🎯 تخصصاتي", "mine"), button("🏠 الرئيسية", "home")]),
     )
+
+
+async def work_screen(user_id: int, db: Database) -> View:
+    user = await db.user(user_id)
+
+    def check(on: bool, name: str, key: str) -> Button:
+        return button(("✅ " if on else "⬜ ") + name, f"work:{key}", GREEN if on else None)
+
+    text = (
+        "<b>🕒 الخبرة ونوع الشغل</b>\n\n"
+        "<b>معنديش خبرة:</b> <i>بنخبي الوظايف اللي طالبة خبرة.</i>\n\n"
+        "<b>نوع الشغل:</b> <i>اختار اللي يناسبك. إعلانات كتير مش بتكتب النوع، فهتوصلك برضه عشان متفوتكش فرصة، "
+        "وبنخبي اللي مكتوب فيها فول تايم.</i>"
+    )
+    rows = [
+        [check(user["no_experience"], "معنديش خبرة", "no_exp")],
+        *grid([check(k in user["work"], name, k) for k, name in WORK_TYPES.items()]),
+    ]
+    if user["work"]:
+        text += "\n\n<b>المكتوب صراحة بس:</b> <i>هيوصلك اللي كاتب النوع اللي اخترته بس، والعدد هيقل كتير.</i>"
+        rows.append([check(user["work_strict"], "المكتوب صراحة بس", "strict")])
+    if work_names(user):
+        passing, total = await db.work_effect(user_id)
+        if total:
+            text += f"\n\n📊 بالاختيارات دي، كان هيناسبك <b>{passing}</b> من {total} في تخصصاتك آخر 7 أيام."
+    return text, keyboard(*rows, [button("🏠 الرئيسية", "home")])
 
 
 def job_list(title: str, empty: str, jobs: list, page: int, action: str) -> View:

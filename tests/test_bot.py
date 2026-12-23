@@ -331,7 +331,7 @@ async def test_every_reachable_button_works(feed, make, tg, db, taxonomy):
     seen, queue = set(), list(pressed(tg.last_view()))
     while queue:
         data = queue.pop()
-        if data in seen or data.startswith(("t:", "w:", "x:", "pl:")) or data in ("delete", "cleared"):
+        if data in seen or data.startswith(("t:", "w:", "x:", "pl:", "work:")) or data in ("delete", "cleared"):
             continue
         seen.add(data)
         before = len(tg.calls)
@@ -478,6 +478,29 @@ async def test_governorate_filter(feed, make, post, db, sender, tg):
     assert (await db.user(2))["places"] == ["cairo"]
     await feed(make.press(2, "pl:all"), make.press(2, "pl:nowhere"))
     assert (await db.user(2))["places"] == []
+
+
+async def test_work_filter(feed, make, post, db, sender, tg):
+    choices = {1: [], 2: ["no_exp"], 3: ["part"], 4: ["part", "strict"], 5: ["remote", "strict"]}
+    for user, keys in choices.items():
+        await subscribe(feed, make, user, R)
+        await feed(*(make.press(user, f"work:{k}") for k in keys))
+    ads = ["خبرة سنتين", "بدون خبرة", "فول تايم", "بارت تايم", "شغل من البيت", "براتب مجزي"]
+    for ad in ads:
+        await post(f"مطلوب React Developer\n{ad}\nhr@a.com")
+    await drain(db, sender)
+    got = {u: {ad for ad in ads if any(f"\n{ad}\n" in t for t in jobs(tg, u))} for u in choices}
+    everything = set(ads)
+    assert got == {1: everything, 2: everything - {"خبرة سنتين"}, 3: everything - {"فول تايم"},
+                   4: {"بارت تايم"}, 5: {"شغل من البيت"}}
+    assert any("🕒 بارت تايم" in t for t in jobs(tg, 1))
+    await feed(make.text(4, "/work"))
+    assert "<b>1</b> من 6" in tg.last_view().text and pressed(tg.last_view())["work:strict"].startswith("✅")
+    await feed(make.press(4, "latest"))
+    await drain(db, sender)
+    assert len(jobs(tg, 4)) == 1  # "latest" respects it too
+    await feed(make.press(4, "work:part"), make.press(4, "work:strict"), make.press(4, "work:junk"))
+    assert (await db.user(4))["work"] == [] and "strict" not in str(pressed(tg.last_view()))
 
 
 async def received(feed, make, post, db, sender, *users, ad=REACT.format(1)):

@@ -20,7 +20,8 @@ View = tuple[str, InlineKeyboardMarkup]
 
 GREEN, BLUE, RED = ButtonStyle.SUCCESS, ButtonStyle.PRIMARY, ButtonStyle.DANGER
 MINE_PAGE = 8
-SEARCH_TIP = "💡 أسرع طريقة: اكتب شغلك في رسالة، زي «محاسب تكاليف»."
+SEARCH_TIP = "💡 أسرع طريقة: دوس «ابحث» أو اكتب شغلك في رسالة، زي «محاسب تكاليف»."
+SEARCH = "🔍 ابحث عن شغلك..."
 
 LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "📝 إضافة تخصص", "⚙️ الإعدادات"
 SAVED, APPLIED, PLACE = "⭐ المحفوظة", "📮 تقديماتي", "📍 المحافظة"
@@ -63,10 +64,13 @@ def button(text: str, data: str, style: str | None = None) -> Button:
     return Button(text=text, callback_data=data, style=style)
 
 
+def rows_of(buttons: list[Button], width: int) -> list[list[Button]]:
+    return [buttons[i:i + width] for i in range(0, len(buttons), width)]
+
+
 def grid(buttons: list[Button], longest: int = 17) -> list[list[Button]]:
     """Two columns, or one when a label would be cut on a phone."""
-    width = 1 if any(len(b.text) > longest for b in buttons) else 2
-    return [buttons[i:i + width] for i in range(0, len(buttons), width)]
+    return rows_of(buttons, 1 if any(len(b.text) > longest for b in buttons) else 2)
 
 
 def chosen(key: str, topics: set[str]) -> bool:
@@ -162,7 +166,7 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
             f"<b>أهلًا {escape(name)} 👋</b>\n\n"
             "هنا بتوصلك وظايف مصر اللي في تخصصك بس، أول ما تنزل، ومجانًا.\n\n"
             "محتاج منك حاجة واحدة: تختار تخصصك.\n\n" + SEARCH_TIP,
-            keyboard([button("🚀 اختار تخصصك", "sec", BLUE)], [button("❓ إزاي البوت بيشتغل", "help")]),
+            keyboard([button(SEARCH, "find", BLUE)], [button("🚀 اختار تخصصك", "sec", BLUE)], [button("❓ إزاي البوت بيشتغل", "help")]),
         )
     active = user["state"] == "active"
     received = await db.received(user_id)
@@ -232,7 +236,7 @@ async def places_screen(user_id: int, db: Database) -> View:
     return (
         "<b>📍 المحافظات</b>\nاختار الأماكن اللي تقدر تشتغل فيها.\n\n"
         "<i>الشغل من البيت، والإعلانات اللي مكانها مش مكتوب، بيوصلوك في كل الأحوال.</i>",
-        keyboard([everywhere], *(buttons[i:i + 3] for i in range(0, len(buttons), 3)), [button("🎯 تخصصاتي", "mine"), button("🏠 الرئيسية", "home")]),
+        keyboard([everywhere], *rows_of(buttons, 3), [button("🎯 تخصصاتي", "mine"), button("🏠 الرئيسية", "home")]),
     )
 
 
@@ -334,12 +338,13 @@ async def applied_screen(user_id: int, page: int, db: Database) -> View:
 async def sectors_screen(user_id: int, db: Database, taxonomy: Taxonomy) -> View:
     topics = await db.topics(user_id)
     buttons = [
-        opener(s.name, f"s:{s.key}", False, sum(t.split(".")[0] in {d.key for d in s.domains} for t in topics))
+        opener(s.name, f"d:{s.only.key}" if s.only else f"s:{s.key}", bool(s.only and s.only.key in topics),
+               sum(t.split(".")[0] in {d.key for d in s.domains} for t in topics))
         for s in taxonomy.sectors.values()
     ]
     return (
-        "<b>🎯 اختيار التخصص</b>\nالخطوة 1 من 3: اختار القطاع\n\n" + SEARCH_TIP,
-        keyboard(*grid(buttons, 24), *([[button(f"👍 تم ({len(topics)})", "done", BLUE)]] if topics else []),
+        "<b>🎯 اختيار التخصص</b>\nدوس على مجالك، وتقدر تختار أكتر من واحد.\n\n" + SEARCH_TIP,
+        keyboard([button(SEARCH, "find", BLUE)], *rows_of(buttons, 3), *([[button(f"👍 تم ({len(topics)})", "done", BLUE)]] if topics else []),
                  [button("🏠 الرئيسية", "home")]),
     )
 
@@ -348,7 +353,7 @@ async def sector_screen(user_id: int, key: str, db: Database, taxonomy: Taxonomy
     topics, sector = await db.topics(user_id), taxonomy.sectors[key]
     buttons = [opener(d.short, f"d:{d.key}", d.key in topics, inside(d.key, topics)) for d in sector.domains]
     return (
-        f"<b>{escape(sector.name)}</b>\nالخطوة 2 من 3: اختار المجال",
+        f"<b>{escape(sector.name)}</b>\nاختار الأقرب لشغلك:",
         keyboard(*grid(buttons), *footer(topics, "sec")),
     )
 
@@ -358,7 +363,8 @@ async def node_screen(user_id: int, key: str, db: Database, taxonomy: Taxonomy) 
     topics, node, up = await db.topics(user_id), taxonomy.by_key[key], parent(key)
     sector = taxonomy.sector(key)
     whole = chosen(key, topics)
-    path = [sector.name] + ([taxonomy.by_key[up].short] if up else [])
+    path = ([] if sector.only else [sector.name]) + ([taxonomy.by_key[up].short] if up else [])
+    where = escape(" › ".join(path)) + "\n" if path else ""
     count = inside(key, topics)
     if whole:
         status = "✅ مختار الكل. دوس على أي واحد لو عايز تستبعده."
@@ -366,7 +372,7 @@ async def node_screen(user_id: int, key: str, db: Database, taxonomy: Taxonomy) 
         status = f"✅ مختار {choices_count(count)}. الاختيار بيتحفظ لوحده."
     else:
         status = "دوس على اللي يناسبك، وتقدر تختار أكتر من واحد."
-    title = "اختار الفرع" if up else "الخطوة 3 من 3: اختار التخصص"
+    title = "اختار الفرع" if up else "اختار التخصص"
     buttons = [
         opener(c.name + " ›", f"d:{c.key}", chosen(c.key, topics), inside(c.key, topics))
         if c.children else checkbox(c, topics)
@@ -374,22 +380,22 @@ async def node_screen(user_id: int, key: str, db: Database, taxonomy: Taxonomy) 
     ]
     everything = f"كل {'فروع' if up else 'تخصصات'} {node.short}"
     return (
-        f"{escape(' › '.join(path))}\n<b>{escape(node.name)}</b>\n{title}\n\n{status}",
+        f"{where}<b>{escape(node.name)}</b>\n{title}\n\n{status}",
         keyboard(
             [button(("✅ " if whole else "⬜ ") + everything, f"w:{key}", GREEN if whole else None)],
             *grid(buttons),
-            *footer(topics, f"d:{up}" if up else f"s:{sector.key}"),
+            *footer(topics, f"d:{up}" if up else "sec" if sector.only else f"s:{sector.key}"),
         ),
     )
 
 
 async def search_screen(user_id: int, text: str, db: Database, taxonomy: Taxonomy) -> View:
     found = taxonomy.search(text[:100])
-    after = [[button("📂 تصفح كل القطاعات", "sec")], [button("🏠 الرئيسية", "home")]]
+    after = [[button("🔍 بحث تاني", "find", BLUE)], [button("📂 كل المجالات", "sec")], [button("🏠 الرئيسية", "home")]]
     if not found:
         return (
             f"🔍 ملقتش تخصص باسم «{escape(text[:40])}».\n\n"
-            "جرّب كلمة أبسط، زي «محاسب» أو «فني تكييف»، أو اختار من القطاعات.",
+            "جرّب كلمة أبسط، زي «محاسب» أو «فني تكييف»، أو اختار من المجالات.",
             keyboard(*after),
         )
     topics = await db.topics(user_id)
@@ -400,6 +406,23 @@ async def search_screen(user_id: int, text: str, db: Database, taxonomy: Taxonom
         mark = "✅ " if on else "📂 " if opens else "⬜ "
         rows.append([button(mark + taxonomy.label(key), f"{'d' if opens else 't'}:{key}", GREEN if on else None)])
     return f"🔍 نتايج «{escape(text[:40])}»\nاختار اللي يناسبك:", keyboard(*rows, *after)
+
+
+def live_results(text: str, topics: set[str], taxonomy: Taxonomy) -> list[tuple[str, str, str, str]]:
+    """(id, title, line under it, message it sends) for the list shown while the user is still typing."""
+    if not text.strip():
+        keys = [d.key for s in taxonomy.sectors.values() for d in s.domains][:30]
+    else:
+        keys = taxonomy.search(text[:100], 20)
+    if not keys:
+        return [("none", "🔍 مفيش نتيجة بالاسم ده", "جرّب كلمة أبسط، زي «محاسب» أو «فني تكييف»", text[:100])]
+    results = []
+    for key in keys:
+        path = taxonomy.path(key)
+        where, _, name = path.rpartition(" › ")
+        mark = "✅ " if chosen(key, topics) else ""
+        results.append((key, mark + name, where or "افتح المجال واختار التخصص", path))
+    return results
 
 
 async def done_screen(
@@ -428,7 +451,7 @@ async def mine_screen(user_id: int, page: int, db: Database, taxonomy: Taxonomy)
     if not topics:
         return (
             "<b>🎯 تخصصاتي</b>\n\nلسه مختارتش أي تخصص.\n\n" + SEARCH_TIP,
-            keyboard([button("🚀 اختار تخصصك", "sec", BLUE)], [button("🏠 الرئيسية", "home")]),
+            keyboard([button(SEARCH, "find", BLUE)], [button("🚀 اختار تخصصك", "sec", BLUE)], [button("🏠 الرئيسية", "home")]),
         )
     order = {key: i for i, key in enumerate(taxonomy.by_key)}
     keys = sorted(topics, key=lambda k: order.get(k, len(order)))

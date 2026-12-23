@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 
+from .find import Finder
 from .textnorm import normalize, strip_contacts
 
 _HERE = Path(__file__).parent
@@ -44,10 +45,15 @@ def _pattern(keyword: str) -> str:
 
 @dataclass
 class Sector:
-    """A group of domains. It only organises the menus and is never stored as a choice."""
+    """A button of the first screen. It only organises the menus and is never stored as a choice."""
     key: str
     name: str
     domains: list[Node]
+
+    @property
+    def only(self) -> Node | None:
+        """The domain, when there is just one: its own list is then skipped."""
+        return self.domains[0] if len(self.domains) == 1 else None
 
 
 class Taxonomy:
@@ -110,6 +116,8 @@ class Taxonomy:
         # One pass, longest keyword first, so "network engineer" is never also "engineer".
         ordered = sorted(words, key=lambda w: (-len(w.lstrip("=")), w))
         self._topics = [words[w] for w in ordered]
+        self._finder = Finder([(w, t) for w, t in words.items() if t] + [(n.name, (k,)) for k, n in self.by_key.items()])
+        self._by_path = {self.path(k): k for k in self.by_key}
         self._regex = re.compile("|".join(f"(?P<k{i}>{_pattern(w)})" for i, w in enumerate(ordered)))
 
     # ---- reading the tree ----
@@ -127,6 +135,14 @@ class Taxonomy:
             return key
         up = parent(key)
         return f"{self.domain(key).short} › {node.name}" if up else node.name
+
+    def path(self, key: str) -> str:
+        """The full name, different for every key: "برمجة › فرونت إند › React"."""
+        parts = key.split(".")
+        return " › ".join(self.by_key[".".join(parts[:i])].name for i in range(1, len(parts) + 1))
+
+    def by_path(self, path: str) -> str | None:
+        return self._by_path.get(path.strip())
 
     def modernize(self, selected: set[str]) -> set[str]:
         """A stored selection with merged specialties replaced by the ones that remain."""
@@ -151,12 +167,9 @@ class Taxonomy:
         return {k for k in result if not k.startswith(key + ".")} | {key}
 
     def search(self, text: str, limit: int = 10) -> list[str]:
-        """Choices for what a user typed as their job."""
-        found = sorted(self.classify(text), key=lambda k: -k.count("."))
-        words = [w for w in normalize(text).split() if len(w) > 2]
-        if words:
-            found += [k for k, n in self.by_key.items() if k not in found and all(w in normalize(n.name) for w in words)]
-        return found[:limit]
+        """Choices for what a user typed as their job, best first."""
+        exact = sorted(self.classify(text), key=lambda k: -k.count("."))
+        return list(dict.fromkeys(exact + self._finder.find(text)))[:limit]
 
     # ---- classification ----
 

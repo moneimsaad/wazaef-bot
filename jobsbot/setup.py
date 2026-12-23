@@ -3,8 +3,6 @@
 It reuses the ordinary screens and only changes what is around them: a progress
 line on top, and next/previous in place of the usual way out.
 """
-import re
-
 from . import screens as ui
 from .config import Settings
 from .db import Database
@@ -16,7 +14,6 @@ REVIEW, EDITING = 6, 10
 STEP_OF = {"sec": 1, "s": 1, "d": 1, "t": 1, "w": 1, "pl": 2, "exp": 3, "work": 4, "gen": 5, "quiet": 5}
 NEED_TOPIC = "اختار تخصص واحد على الأقل الأول 🎯"
 _WAYS_OUT = {"home", "done", "mine"}
-_INNER_STEP = re.compile(r"الخطوة \d من 3: ")
 
 
 def in_step(state: int | None, action: str) -> bool:
@@ -38,7 +35,7 @@ def wrap(view: ui.View, state: int, has_topics: bool) -> ui.View:
             rows.append([ui.button(f"التالي: {following} ›", f"setup:to:{step + 1}", ui.BLUE)])
         previous = [ui.button("🔙 السابق", f"setup:to:{step - 1}")] if step > 1 else []
         rows.append([*previous, ui.button("⏰ أكمل بعدين", "setup:later")])
-    return f"{header}\n\n{_INNER_STEP.sub('', text)}", ui.keyboard(*rows)
+    return f"{header}\n\n{text}", ui.keyboard(*rows)
 
 
 async def review(user_id: int, db: Database, taxonomy: Taxonomy) -> ui.View:

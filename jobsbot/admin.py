@@ -11,7 +11,7 @@ from .config import Settings
 from .db import Database
 from .ingest import Post, ingest
 from .render import REPORT_REASONS, job_message
-from .screens import BLUE, GREEN, RED, button, grid, keyboard
+from .screens import BLUE, GREEN, RED, button, grid, rows_of, keyboard
 from .taxonomy import Taxonomy
 from .telegram import ack, show
 
@@ -108,18 +108,23 @@ async def review_card(job, db: Database, taxonomy: Taxonomy):
 
 def picker(job_id: int, action: str, rest: list[str], taxonomy: Taxonomy) -> InlineKeyboardMarkup:
     """The same sector -> domain -> specialty path users follow."""
-    if action == "cat":
-        buttons = [button(s.name, f"r:sec:{job_id}:{s.key}") for s in taxonomy.sectors.values()]
-        whole, back, longest = [], f"r:card:{job_id}", 24
+    if action == "cat" or action == "sec" and rest[0] not in taxonomy.sectors:  # or a button of an older menu
+        action = "cat"
+        buttons = [
+            button(s.name, f"r:dom:{job_id}:{s.only.key}" if s.only else f"r:sec:{job_id}:{s.key}")
+            for s in taxonomy.sectors.values()
+        ]
+        whole, back = [], f"r:card:{job_id}"
     elif action == "sec":
         buttons = [button(d.short, f"r:dom:{job_id}:{d.key}") for d in taxonomy.sectors[rest[0]].domains]
-        whole, back, longest = [], f"r:cat:{job_id}", 17
+        whole, back = [], f"r:cat:{job_id}"
     else:
         domain = taxonomy.by_key[rest[0]]
         buttons = [button(s.name, f"r:set:{job_id}:{s.key}") for s in domain.children]
         whole = [button(f"{domain.short}: تخصص غير محدد", f"r:set:{job_id}:{domain.key}")]
-        back, longest = f"r:sec:{job_id}:{taxonomy.sector(domain.key).key}", 17
-    return keyboard(*grid(buttons, longest), whole, [button("🔙 رجوع", back), button("❌ رفض", f"r:no:{job_id}", RED)])
+        sector = taxonomy.sector(domain.key)
+        back = f"r:cat:{job_id}" if sector.only else f"r:sec:{job_id}:{sector.key}"
+    return keyboard(*(rows_of(buttons, 3) if action == "cat" else grid(buttons)), whole, [button("🔙 رجوع", back), button("❌ رفض", f"r:no:{job_id}", RED)])
 
 
 def build_admin_router() -> Router:

@@ -41,7 +41,7 @@ def test_title_wins_but_details_refine_it(taxonomy):
 
 def test_nothing_from_the_old_tree_is_lost(taxonomy):
     levels = [k.count(".") for k in [*taxonomy.by_key, *taxonomy.merged]]
-    assert [levels.count(i) for i in range(3)] == [77, 399, 123]
+    assert [levels.count(i) for i in range(3)] == [86, 433, 123]  # 77 and 399 came from the old bot
 
 
 def test_names_do_not_repeat_inside_a_list(taxonomy):
@@ -118,7 +118,7 @@ def test_whatsapp_link(contact, link):
 
 
 def test_every_domain_is_in_one_sector(taxonomy):
-    assert sum(len(s.domains) for s in taxonomy.sectors.values()) == len(taxonomy.domains) == 77
+    assert sum(len(s.domains) for s in taxonomy.sectors.values()) == len(taxonomy.domains) == 86
 
 
 @pytest.mark.parametrize("ad, places", [
@@ -154,3 +154,36 @@ def test_traits(ad, traits):
 ])
 def test_years_of_experience(ad, years):
     assert find_years(ad) == years
+
+
+@pytest.mark.parametrize("ad, labels", [
+    ("مطلوب مهندس بترول", {"بترول وغاز › مهندس بترول", "هندسة"}), ("Cabin Crew", {"طيران › ضيافة جوية"}),
+    ("مطلوب فني صيانة موبايلات", {"موبايلات وأجهزة › صيانة موبايلات"}), ("مطلوب بائع", {"بائعين ومحلات", "مبيعات › بيع مباشر"}),
+    ("مطلوب بائعة ملابس", {"بائعين › بائع ملابس", "مبيعات › بيع مباشر"}), ("مطلوب مدير فرع", {"بائعين › مدير فرع"}),
+    ("Project Manager", {"مشروعات وتشغيل › مدير مشروعات"}), ("مطلوب كيميائي", {"كيمياء وعلوم › كيميائي"}),
+    ("كيميائي تحاليل", {"معامل وأشعة › فني معمل"}), ("مطلوب محفظ قرآن", {"تعليم وحضانة › تحفيظ قرآن"}),
+    ("فني صيانة لابتوب", {"موبايلات وأجهزة › صيانة كمبيوتر ولابتوب", "IT › صيانة أجهزة"}),
+    ("Voice Over Artist", {"تمثيل وصوت › تعليق صوتي"}), ("مهندس مدني لشركة طاقة شمسية", {"هندسة › مدني", "طاقة شمسية"}),
+])
+def test_added_domains(taxonomy, ad, labels):
+    assert {taxonomy.label(k) for k in taxonomy.classify(ad)} == labels
+
+
+def test_first_screen_names_one_field_per_button(taxonomy):
+    names = [s.name for s in taxonomy.sectors.values()]
+    assert len(set(names)) == len(names) and all(len(n) <= 14 for n in names)  # three in a row on a phone
+
+
+@pytest.mark.parametrize("typed, first", [
+    ("مصمم موشن جرافيك", "جرافيك › موشن جرافيك"), ("موشن جرفيك", "جرافيك › موشن جرافيك"), ("محسب", "محاسبة"),
+    ("كهربائى", "فنيين وصيانة › كهرباء"), ("عايز شغل سواق", "سائقين وتوصيل"), ("سباك", "فنيين وصيانة › سباكة"),
+    ("صيدلى", "صيدلة › صيدلي"), ("تمريد", "تمريض › تمريض"), ("acountant", "محاسبة › محاسب عام"), ("فوتوشوب", "جرافيك › جرافيك ديزاين"), ("ريأكت", None), ("باريس", "مطاعم › باريستا"),
+    ("محامى", "محاماة › محامي"), ("مندوب مبيعت", "مبيعات › مندوب مبيعات"), ("زعبلة", None), ("شغل", None), ("", None), ("?*", None),
+])
+def test_smart_search(taxonomy, typed, first):
+    found = [taxonomy.label(k) for k in taxonomy.search(typed)]
+    assert found[:1] == [first] if first else not found
+
+
+def test_full_paths_name_one_choice_each(taxonomy):
+    assert all(taxonomy.by_path(taxonomy.path(k)) == k for k in taxonomy.by_key)

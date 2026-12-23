@@ -32,12 +32,14 @@ class FakeTelegram(BaseSession):
     async def stream_content(self, *a, **k):
         yield b""
 
+    live = False  # inline mode, as set in @BotFather
+
     async def make_request(self, bot, method, timeout=None):
         if isinstance(method, GetUpdates):
             self.offsets.append(method.offset)
             return [u for u in self.updates if method.offset is None or u.update_id >= method.offset]
         if isinstance(method, GetMe):
-            return User(id=1, is_bot=True, first_name="B", username="TestBot")
+            return User(id=1, is_bot=True, first_name="B", username="TestBot", supports_inline_queries=self.live)
         if self.errors and isinstance(method, (SendMessage, CopyMessage)):
             error = self.errors.pop(0)
             if error:
@@ -127,6 +129,12 @@ class Factory:
         return Update.model_validate({"update_id": self.n, "callback_query": {
             "id": str(self.n), "from": {"id": user, "is_bot": False, "first_name": "U"},
             "chat_instance": "1", "data": data, "message": m}})
+
+    def typing(self, user, text, chat_type="sender"):
+        self.n += 1
+        return Update.model_validate({"update_id": self.n, "inline_query": {
+            "id": str(self.n), "from": {"id": user, "is_bot": False, "first_name": "U"},
+            "query": text, "offset": "", "chat_type": chat_type}})
 
     def post(self, text, chat_id=CHANNEL, username=None, field="text", **extra):
         chat = {"id": chat_id, "type": "channel", "title": "c"}

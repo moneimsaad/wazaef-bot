@@ -1,14 +1,48 @@
-# القطاعات: أول شاشة في الاختيار. كل مجال من taxonomy.yaml لازم يكون في قطاع واحد بالظبط.
-# الترتيب هنا هو ترتيب الظهور. متغيرش المفاتيح الإنجليزية عشان القوايم القديمة تفضل شغالة.
-tech: {name: "💻 تقنية وتصميم وإعلام", domains: [f9, f10, f30, f25, f23, f76, f20]}
-sales: {name: "📈 مبيعات وتسويق", domains: [f57, f27, f21, f73, f48, f65, f50]}
-office: {name: "🗂 إدارة ومحاسبة", domains: [f58, f40, f71, f59, f63, f12, f15, f17]}
-service: {name: "🎧 خدمة عملاء ومحلات", domains: [f33, f54, f42]}
-engineering: {name: "🏗 هندسة ومقاولات", domains: [f75, f69, f61, f41, f55, f35, f67]}
-medical: {name: "🩺 طب وصيدلة", domains: [f5, f46, f28, f66, f49, f2, f4, f3, f11, f36, f14]}
-education: {name: "📚 تعليم ورياضة", domains: [f26, f19, f37]}
-food: {name: "🍽 مطاعم وفنادق", domains: [f64, f43, f77, f32, f56]}
-crafts: {name: "🔧 فنيين وحرف", domains: [f53, f72, f31, f1, f34, f22, f16]}
-industry: {name: "🏭 مصانع ومخازن", domains: [f51, f60, f18, f24, f45, f47, f38]}
-transport: {name: "🚚 سواقة وشحن", domains: [f39, f44, f8]}
-general: {name: "🛡 أمن ونظافة وخدمات", domains: [f6, f74, f7, f13, f62, f68, f52, f70, f29]}
+# أول شاشة في الاختيار: كل زرار باسم مجال واحد. كل مجال من taxonomy.yaml لازم يكون في زرار واحد بالظبط.
+# الترتيب هنا هو ترتيب الظهور. الزرار اللي تحته مجال واحد بيفتح التخصصات على طول.
+# خلي الاسم قصير (3 زراير في الصف).
+accounting: {name: "🧮 محاسبة", domains: [f58]}
+selling: {name: "📈 مبيعات", domains: [f57, f27, f65]}
+support: {name: "🎧 خدمة عملاء", domains: [f33]}
+admin: {name: "📁 إدارة", domains: [f40, f84, f63]}
+hr: {name: "👥 موارد بشرية", domains: [f71]}
+marketing: {name: "📣 تسويق", domains: [f21, f73, f86, f50]}
+programming: {name: "💻 برمجة", domains: [f9]}
+it: {name: "🌐 IT", domains: [f10]}
+design: {name: "🎨 تصميم", domains: [f30, f23]}
+engineer: {name: "📐 هندسة", domains: [f75, f55, f61, f79]}
+building: {name: "🏗 مقاولات", domains: [f69, f67, f35]}
+safety: {name: "🦺 سلامة وجودة", domains: [f41]}
+doctors: {name: "🩺 طب", domains: [f5, f49, f3, f11, f2, f4, f14]}
+nursing: {name: "💉 تمريض", domains: [f28, f36]}
+pharmacy: {name: "💊 صيدلة", domains: [f46, f45]}
+labs: {name: "🔬 معامل", domains: [f66, f85]}
+teaching: {name: "📚 تعليم", domains: [f26, f19]}
+legal: {name: "📜 محاماة", domains: [f59]}
+restaurants: {name: "🍽 مطاعم", domains: [f64, f32, f56, f77]}
+hotels: {name: "🏨 فنادق", domains: [f43]}
+shops: {name: "🛒 محلات", domains: [f82, f42, f54]}
+driving: {name: "🚗 سواقة", domains: [f39]}
+stores: {name: "📦 مخازن", domains: [f60, f18]}
+factories: {name: "🏭 مصانع", domains: [f51, f24, f47]}
+security: {name: "🛡 أمن", domains: [f6]}
+cleaning: {name: "🧹 نظافة", domains: [f74, f68, f70]}
+services: {name: "🛎 خدمات", domains: [f7, f13, f62, f52]}
+maintenance: {name: "🔧 صيانة", domains: [f53, f81]}
+cars: {name: "🚘 ميكانيكا", domains: [f72]}
+metal: {name: "🔩 حدادة", domains: [f31, f22]}
+carpentry: {name: "🪑 نجارة", domains: [f1]}
+tailoring: {name: "🧵 خياطة", domains: [f34]}
+beauty: {name: "💄 تجميل", domains: [f16]}
+photo: {name: "📸 تصوير", domains: [f25]}
+press: {name: "📺 إعلام", domains: [f76, f83]}
+writing: {name: "📝 ترجمة", domains: [f20]}
+banks: {name: "🏦 بنوك", domains: [f12]}
+insurance: {name: "☂️ تأمين", domains: [f15]}
+collection: {name: "💵 تحصيل", domains: [f17]}
+realestate: {name: "🏢 عقارات", domains: [f48]}
+oil: {name: "🛢 بترول", domains: [f78]}
+aviation: {name: "✈️ طيران", domains: [f80]}
+shipping: {name: "🚢 شحن", domains: [f44, f8]}
+farming: {name: "🌾 زراعة", domains: [f38, f29]}
+sports: {name: "⚽ رياضة", domains: [f37]}

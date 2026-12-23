@@ -3,8 +3,19 @@ import logging
 import re
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import BotCommand, CallbackQuery, LinkPreviewOptions, Message, ReplyKeyboardRemove
+from aiogram.types import (
+    BotCommand,
+    CallbackQuery,
+    ForceReply,
+    InlineQuery,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
+    LinkPreviewOptions,
+    Message,
+    ReplyKeyboardRemove,
+)
 
 from . import screens as ui
 from . import setup
@@ -14,7 +25,7 @@ from .db import Database
 from .places import PLACES
 from .render import REPORT_REASONS, job_buttons, job_message, report_buttons
 from .taxonomy import Taxonomy, parent
-from .telegram import ack, bot_name, set_buttons, show, tell_admins
+from .telegram import ack, bot_name, set_buttons, show, tell_admins, with_search
 
 log = logging.getLogger(__name__)
 COMMANDS = [
@@ -35,7 +46,7 @@ COMMANDS = [
 
 
 async def reply(message: Message, view: ui.View) -> None:
-    await message.answer(view[0], reply_markup=view[1], parse_mode="HTML")
+    await message.answer(view[0], reply_markup=await with_search(message.bot, view[1]), parse_mode="HTML")
 
 
 async def send_latest(user_id: int, db: Database, settings: Settings) -> tuple[str, bool]:
@@ -180,7 +191,12 @@ def build_router() -> Router:
     @user.message(F.text, ~F.text.startswith("/"))
     async def search(message: Message, db: Database, taxonomy: Taxonomy):
         uid = message.from_user.id
-        view = await ui.search_screen(uid, message.text, db, taxonomy)
+        if key := taxonomy.by_path(message.text):  # picked from the live results
+            if parent(key) and not ui.chosen(key, await db.topics(uid)):
+                await db.change_topics(uid, lambda old: old if ui.chosen(key, old) else taxonomy.toggle(old, key))
+            view = await ui.node_screen(uid, key if taxonomy.by_key[key].children else parent(key), db, taxonomy)
+        else:
+            view = await ui.search_screen(uid, message.text, db, taxonomy)
         state = (await db.user(uid))["setup"]
         if setup.in_step(state, "sec"):
             view = setup.wrap(view, state, bool(await db.topics(uid)))
@@ -190,7 +206,30 @@ def build_router() -> Router:
     async def anything_else(message: Message):
         await reply(message, ui.help_screen())
 
+    @user.inline_query()
+    async def live_search(query: InlineQuery, db: Database, taxonomy: Taxonomy):
+        # Only in the bot's own chat: anywhere else a pick would just post a word.
+        found = []
+        if query.chat_type == "sender":
+            found = ui.live_results(query.query, await db.topics(query.from_user.id), taxonomy)
+        try:
+            await query.answer([
+                InlineQueryResultArticle(
+                    id=key, title=title, description=line, input_message_content=InputTextMessageContent(message_text=text)
+                ) for key, title, line, text in found
+            ], cache_time=5, is_personal=True)
+        except TelegramBadRequest as e:
+            log.info("late search answer: %s", e)  # the user has typed on
+
     # ---- buttons ----
+
+    @user.callback_query(F.data == "find")
+    async def ask_for_the_job(query: CallbackQuery, bot: Bot):
+        await ack(query)
+        await bot.send_message(
+            query.from_user.id, "🔍 اكتب شغلك أو تخصصك:",
+            reply_markup=ForceReply(input_field_placeholder="مثلًا: محاسب تكاليف"),
+        )
 
     @user.callback_query(F.data == "delete")
     async def delete(query: CallbackQuery, bot: Bot, db: Database):
@@ -262,6 +301,8 @@ def build_router() -> Router:
         step = (await db.user(uid))["setup"]
         note = None
 
+        if action == "s" and arg not in taxonomy.sectors:  # a menu from before the buttons were split
+            action = "sec"
         if action == "setup":
             view, note = await setup.press(uid, query.from_user.first_name, arg, db, settings, taxonomy)
         elif action == "sec":

@@ -13,7 +13,7 @@ from aiogram.exceptions import TelegramConflictError, TelegramRetryAfter, Telegr
 from aiogram.types import Message, Update
 
 log = logging.getLogger(__name__)
-ALLOWED = ["message", "callback_query", "channel_post"]
+ALLOWED = ["message", "callback_query", "inline_query", "channel_post"]
 
 
 class Poller:
@@ -53,7 +53,7 @@ class Poller:
             if update.channel_post:
                 await self.on_post(update.channel_post)
             else:
-                event = update.message or update.callback_query
+                event = update.message or update.callback_query or update.inline_query
                 sender = event.from_user if event else None
                 by_user[sender.id if sender else 0].append(update)
         # Confirmed before the chat part runs, so a repeated toggle cannot undo itself.

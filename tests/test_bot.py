@@ -7,7 +7,7 @@ from aiogram.exceptions import (
     TelegramBadRequest, TelegramConflictError, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramUnauthorizedError,
 )
 
-from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardRemove
+from aiogram.types import ForceReply, InlineKeyboardMarkup, ReplyKeyboardRemove
 
 from jobsbot import screens as ui
 from jobsbot.check import run_checks
@@ -331,7 +331,7 @@ async def test_every_reachable_button_works(feed, make, tg, db, taxonomy):
     seen, queue = set(), list(pressed(tg.last_view()))
     while queue:
         data = queue.pop()
-        if data in seen or data.startswith(("t:", "w:", "x:", "pl:", "work:", "exp:", "setup")) or data in ("delete", "cleared"):
+        if data in seen or data == "find" or data.startswith(("t:", "w:", "x:", "pl:", "work:", "exp:", "setup")) or data in ("delete", "cleared"):
             continue
         seen.add(data)
         before = len(tg.calls)
@@ -362,11 +362,14 @@ async def test_first_time_journey(feed, make, tg, db):
     assert "أهلًا" in tg.last_view().text and "setup" in pressed(tg.last_view())
     await feed(make.press(1, "setup:later"))
     await feed(make.press(1, "sec"))
-    assert "الخطوة 1" in tg.last_view().text and "done" not in pressed(tg.last_view())
-    await feed(make.press(1, "s:tech"))
-    assert "الخطوة 2" in tg.last_view().text
-    await feed(make.press(1, "s:office"), make.press(1, "d:f58"))
-    assert "الخطوة 3" in tg.last_view().text and pressed(tg.last_view())["t:f58.s7"].startswith("⬜")
+    first = pressed(tg.last_view())
+    assert "done" not in first and {"d:f58", "d:f9", "s:design"} <= set(first)  # one domain: straight to it
+    await feed(make.press(1, "s:design"))
+    assert {"d:f30", "d:f23", "sec"} <= set(pressed(tg.last_view()))
+    await feed(make.press(1, "s:office"))  # a button of the old, combined menu
+    assert set(pressed(tg.last_view())) == set(first)
+    await feed(make.press(1, "d:f58"))
+    assert "sec" in pressed(tg.last_view()) and pressed(tg.last_view())["t:f58.s7"].startswith("⬜")
     await feed(make.press(1, "t:f58.s7"))
     assert pressed(tg.last_view())["t:f58.s7"].startswith("✅") and "(1)" in pressed(tg.last_view())["done"]
     assert "اتضاف" in tg.alerts()[-1]
@@ -399,7 +402,7 @@ async def test_old_bottom_keyboard_is_removed_once(feed, make, tg, db, first):
 
 async def test_old_keyboard_words_are_not_a_search(feed, make, tg):
     await subscribe(feed, make, 1, R)
-    for text, expected in [(ui.LATEST, "وظايف"), (ui.MINE, "تخصصاتي"), ("➕ إضافة تخصص", "الخطوة 1"), (ui.SETTINGS, "الإعدادات"),
+    for text, expected in [(ui.LATEST, "وظايف"), (ui.MINE, "تخصصاتي"), ("➕ إضافة تخصص", "اختيار التخصص"), (ui.SETTINGS, "الإعدادات"),
                            (ui.SAVED, "المحفوظة"), (ui.PLACE, "المحافظات")]:
         await feed(make.text(1, text))
         assert expected in tg.last_view().text and "نتايج" not in tg.last_view().text
@@ -425,6 +428,39 @@ async def test_typing_a_profession(feed, make, tg, db):
     assert await db.topics(1) == {data[0][2:]}
     await feed(make.text(1, "زعبلة"))
     assert "ملقتش" in tg.last_view().text
+
+
+async def test_live_search(feed, make, tg, db):
+    tg.live = True
+    await feed(make.text(1, "/start"), make.press(1, "setup"))
+    top = tg.last_view().reply_markup.inline_keyboard[0]
+    assert len(top) == 1 and top[0].switch_inline_query_current_chat == "" and top[0].callback_data is None
+
+    async def results(text, **where):
+        await feed(make.typing(1, text, **where))
+        return tg.calls[-1].results
+    assert len(await results("")) == 30 and await results("محاسب", chat_type="group") == []
+    assert (await results("زعبلة"))[0].id == "none"
+    first = (await results("موشن جرفيك"))[0]
+    assert "موشن" in first.title
+    await feed(make.text(1, first.input_message_content.message_text))
+    assert await db.topics(1) == {"f30.s2"}
+    assert "الخطوة 1 من 5" in tg.last_view().text and "setup:to:2" in pressed(tg.last_view())
+    await feed(make.text(1, first.input_message_content.message_text))
+    assert await db.topics(1) == {"f30.s2"}  # picking it again does not remove it
+    assert (await results("موشن"))[0].title.startswith("✅")
+    await feed(make.text(1, "بترول وغاز"))  # a whole domain is opened, not chosen
+    assert "t:f78.s1" in pressed(tg.last_view()) and await db.topics(1) == {"f30.s2"}
+
+
+async def test_search_button_without_inline_mode(feed, make, tg):
+    await subscribe(feed, make, 1)
+    await feed(make.press(1, "sec"))
+    assert next(iter(pressed(tg.last_view()))) == "find"
+    await feed(make.press(1, "find"))
+    assert isinstance(tg.last_view().reply_markup, ForceReply)
+    await feed(make.text(1, "محسب تكاليف"))
+    assert "t:f58.s8" in pressed(tg.last_view()) or "محاسب تكاليف" in labels(tg.last_view())
 
 
 async def test_ads_breaking_the_rules_wait_and_promos_are_dropped(feed, make, post, db):
@@ -495,9 +531,8 @@ async def test_guided_setup_from_start_to_finish(feed, make, post, db, sender, t
     view = await press("setup")
     assert "الخطوة 1 من 5" in view.text and "من 3" not in view.text
     assert not {"home", "done", "setup:to:2"} & set(pressed(view))  # no way on without a specialty
-    await press("s:office")
     view = await press("d:f58")
-    assert "الخطوة 1 من 5" in view.text and "s:office" in pressed(view)
+    assert "الخطوة 1 من 5" in view.text and "sec" in pressed(view)
     view = await press("t:f58.s7")
     assert "setup:to:2" in pressed(view)
     await post("مطلوب محاسب\nhr@a.com")
@@ -517,7 +552,7 @@ async def test_guided_setup_from_start_to_finish(feed, make, post, db, sender, t
     assert "تعديل" in view.text and "setup:to:6" in pressed(view)
     assert "معنديش خبرة" in (await press("exp:0")).text  # back at the review
     await press("setup:edit:1")
-    await press("s:office")
+    await press("d:f58")
     await press("setup:to:6")
     view = await press("setup:done")
     assert "حسابك اتفعّل" in view.text and (await db.user(1))["setup"] is None

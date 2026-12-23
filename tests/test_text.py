@@ -1,6 +1,6 @@
 import pytest
 
-from jobsbot.render import job_message
+from jobsbot.render import job_message, whatsapp
 from jobsbot.textnorm import broken_rule, extract_contacts, fingerprint
 
 
@@ -85,3 +85,15 @@ def test_long_job_fits_and_keeps_contact(taxonomy):
     assert "01012345678" in text and "…" in text
     from html import unescape
     assert len(unescape(text)) < 4096
+
+
+@pytest.mark.parametrize("contact, link", [
+    ("01012345678", "https://wa.me/201012345678"), ("+201012345678", "https://wa.me/201012345678"),
+    ("https://wa.me/201112345678", "https://wa.me/201112345678"), ("0223456789", None), ("hr@acme.com", None),
+])
+def test_whatsapp_link(contact, link):
+    assert whatsapp([contact]) == link
+
+
+def test_every_domain_is_in_one_sector(taxonomy):
+    assert sum(len(s.domains) for s in taxonomy.sectors.values()) == len(taxonomy.domains) == 77

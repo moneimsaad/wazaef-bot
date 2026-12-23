@@ -2,10 +2,12 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from aiogram.methods import SendMessage
 from aiogram.exceptions import (
     TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramUnauthorizedError,
 )
 
+from jobsbot import screens as ui
 from jobsbot.import_old import import_state
 from jobsbot.ingest import ingest_channel_post
 from jobsbot.polling import Poller
@@ -101,7 +103,7 @@ async def test_levels(feed, make, post, db, sender, tg):
 async def test_domain_only_job_follows_the_general_setting(feed, make, post, db, sender, tg):
     await subscribe(feed, make, 1, CIVIL)
     await subscribe(feed, make, 2, CIVIL)
-    await feed(make.press(1, "general"))
+    await feed(make.press(1, "gen"))
     await post("مطلوب مهندسين\nhr@acme.com")
     await drain(db, sender)
     assert len(jobs(tg, 1)) == 1 and jobs(tg, 2) == []
@@ -240,7 +242,7 @@ async def test_caption_username_source_and_hidden_link(feed, make, post, db, sen
     await post(REACT.format("other channel"), chat_id=-6)
     await drain(db, sender)
     [text] = [t for t in tg.sent(1) if "React Developer" in t]
-    assert "https://x.com/apply" in text and "t.me/Jobs_EG/" in text
+    assert "https://x.com/apply" in text 
 
 
 async def test_poller_keeps_posts_while_the_database_is_down(bot, dp, tg, make):
@@ -276,7 +278,8 @@ async def test_review_flow(feed, make, post, db, sender, tg):
     await feed(make.text(ADMIN, "/review"))
     job_id = await db.pool.fetchval("SELECT id FROM jobs")
     assert "مراجعة" in tg.last_view().text
-    await feed(make.press(ADMIN, f"r:cat:{job_id}"), make.press(ADMIN, f"r:dom:{job_id}:{PROGRAMMING}"))
+    await feed(make.press(ADMIN, f"r:cat:{job_id}"), make.press(ADMIN, f"r:sec:{job_id}:tech"))
+    await feed(make.press(ADMIN, f"r:dom:{job_id}:{PROGRAMMING}"))
     await feed(make.press(ADMIN, f"r:set:{job_id}:{R}"))
     await feed(make.press(ADMIN, f"r:no:{job_id}"))
     assert "خلاص" in tg.alerts()[-1]
@@ -302,21 +305,86 @@ async def test_admin_commands_are_closed_to_users(feed, make, post, db, tg):
 
 async def test_admin_post_and_stats(feed, make, db, tg):
     await feed(make.text(ADMIN, "/post " + REACT.format(1)), make.text(ADMIN, "/stats"))
-    assert "اتنشر" in tg.sent(ADMIN)[0] and "1 وظيفة" in tg.sent(ADMIN)[1]
+    assert "اتنشر" in tg.sent(ADMIN)[0] and "وظايف اتنشرت: 1" in tg.sent(ADMIN)[1]
 
 
-async def test_every_menu_opens(feed, make, taxonomy, tg):
-    await subscribe(feed, make, 1)
-    for data in ["home", "p:0", "p:4", "p:99", "p:x", "w:nope", "t:f9", "latest", "stop", "resume", "general", "junk", "d:nope", "t:nope"]:
+def pressed(view):
+    """callback_data -> label of every button on a screen."""
+    return {b.callback_data: b.text for row in view.reply_markup.inline_keyboard for b in row if b.callback_data}
+
+
+async def test_every_reachable_button_works(feed, make, tg, db, taxonomy):
+    """Walk the whole bot like a user would, pressing each button once."""
+    await subscribe(feed, make, 1, "f9.s1.c1", "f58.s5")
+    seen, queue = set(), list(pressed(tg.last_view()))
+    while queue:
+        data = queue.pop()
+        if data in seen or data.startswith(("t:", "w:", "x:")) or data in ("delete", "cleared"):
+            continue
+        seen.add(data)
+        before = len(tg.calls)
         await feed(make.press(1, data))
-    for d in taxonomy.domains:
-        await feed(make.press(1, f"d:{d.key}"))
-        assert d.short in tg.last_view().text or d.name in tg.last_view().text
-        for c in d.children:
-            if c.children:
-                await feed(make.press(1, f"d:{c.key}"))
-                assert c.name in tg.last_view().text
-    await feed(make.text(1, "/help"), make.text(1, "/topics"), make.text(1, "/latest"), make.text(1, "اهلا"))
+        assert len(tg.calls) > before, data
+        if data != "latest":
+            view = tg.last_view()
+            assert len(view.text) < 4096
+            queue += pressed(view)
+            assert all(len(d.encode()) <= 64 for d in pressed(view))
+            if data != "home":
+                assert "home" in pressed(view) or data in ("del", "clear", "resume"), f"dead end at {data}"
+    assert {f"d:{d.key}" for d in taxonomy.domains} <= seen
+    assert await db.topics(1) == {"f9.s1.c1", "f58.s5"}
+
+
+async def test_unknown_or_old_buttons_are_harmless(feed, make, tg, db):
+    await subscribe(feed, make, 1)
+    for data in ["junk", "p:0", "d:nope", "t:nope", "t:f9", "w:nope", "s:nope", "mine:x", "x:nope:z", "done", "clear"]:
+        await feed(make.press(1, data))
+        assert pressed(tg.last_view()), data
+    assert await db.topics(1) == set()
+
+
+async def test_first_time_journey(feed, make, tg, db):
+    await feed(make.text(1, "/start"))
+    assert "أهلًا" in tg.last_view().text and "sec" in pressed(tg.last_view())
+    await feed(make.press(1, "sec"))
+    assert "الخطوة 1" in tg.last_view().text and "done" not in pressed(tg.last_view())
+    await feed(make.press(1, "s:tech"))
+    assert "الخطوة 2" in tg.last_view().text
+    await feed(make.press(1, "s:office"), make.press(1, "d:f58"))
+    assert "الخطوة 3" in tg.last_view().text and pressed(tg.last_view())["t:f58.s7"].startswith("⬜")
+    await feed(make.press(1, "t:f58.s7"))
+    assert pressed(tg.last_view())["t:f58.s7"].startswith("✅") and "(1)" in pressed(tg.last_view())["done"]
+    assert "اتضاف" in tg.alerts()[-1]
+    await feed(make.press(1, "d:f9.s1"), make.press(1, f"t:{R}"))
+    assert pressed(tg.last_view())["d:f9"] == "🔙 رجوع"
+    await feed(make.press(1, "done"))
+    assert "فرونت إند (React)" in tg.last_view().text and "محاسب عام" in tg.last_view().text
+    await feed(make.press(1, "mine"), make.press(1, "x:f58.s7:0"))
+    assert await db.topics(1) == {R}
+    await feed(make.press(1, "clear"))
+    assert await db.topics(1) == {R}  # asks first
+    await feed(make.press(1, "cleared"))
+    assert await db.topics(1) == set()
+
+
+async def test_fixed_keyboard_is_not_taken_for_a_search(feed, make, tg):
+    await subscribe(feed, make, 1, R)
+    for text, expected in [(ui.LATEST, "وظايف"), (ui.MINE, "تخصصاتي"), (ui.ADD, "الخطوة 1"), (ui.SETTINGS, "الإعدادات")]:
+        await feed(make.text(1, text))
+        assert expected in tg.last_view().text and "نتايج" not in tg.last_view().text
+
+
+async def test_editing_from_a_job_keeps_the_job(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1, R)
+    await post("مطلوب React Developer\n📞 01012345678\n📩 واتساب: https://wa.me/201012345678", chat_id=-5, username="Jobs_EG")
+    await drain(db, sender)
+    job = tg.last_view()
+    assert "wa.me" not in job.text and "01012345678" in job.text
+    urls = [b.url for row in job.reply_markup.inline_keyboard for b in row if b.url]
+    assert urls[0] == "https://wa.me/201012345678" and urls[1].startswith("https://t.me/Jobs_EG/")
+    await feed(make.press(1, "new:mine"))
+    assert isinstance(tg.last_view(), SendMessage) and "تخصصاتي" in tg.last_view().text
 
 
 async def test_typing_a_profession(feed, make, tg, db):

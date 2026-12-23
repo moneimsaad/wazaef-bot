@@ -15,7 +15,7 @@ from aiogram.exceptions import (
 from aiogram.types import LinkPreviewOptions
 
 from .db import Database
-from .render import job_message
+from .render import job_buttons, job_message
 from .taxonomy import Taxonomy
 
 log = logging.getLogger(__name__)
@@ -70,6 +70,7 @@ class Sender:
                 user_id,
                 job_message(item, item["topics"], self.taxonomy),
                 parse_mode="HTML",
+                reply_markup=job_buttons(item),
                 link_preview_options=LinkPreviewOptions(is_disabled=True),
             )
         except TelegramRetryAfter as e:

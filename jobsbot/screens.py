@@ -1,0 +1,303 @@
+"""Every screen a user sees. Each function returns (HTML text, buttons).
+
+Choosing goes sector -> domain -> specialty (-> branch). Menus hold no state:
+a button carries everything it needs, so old messages keep working.
+"""
+from html import escape
+
+from aiogram.enums import ButtonStyle
+from aiogram.types import InlineKeyboardButton as Button
+from aiogram.types import InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
+
+from .config import Settings
+from .db import Database
+from .taxonomy import Node, Taxonomy, parent
+
+View = tuple[str, InlineKeyboardMarkup]
+
+GREEN, BLUE, RED = ButtonStyle.SUCCESS, ButtonStyle.PRIMARY, ButtonStyle.DANGER
+MINE_PAGE = 8
+SEARCH_TIP = "💡 أسرع طريقة: اكتب شغلك في رسالة، زي «محاسب تكاليف»."
+
+LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "➕ إضافة تخصص", "⚙️ الإعدادات"
+
+MAIN_KEYBOARD = ReplyKeyboardMarkup(
+    keyboard=[[KeyboardButton(text=LATEST), KeyboardButton(text=MINE)],
+              [KeyboardButton(text=ADD), KeyboardButton(text=SETTINGS)]],
+    resize_keyboard=True,
+    is_persistent=True,
+    input_field_placeholder="اكتب شغلك، زي: محاسب",
+)
+
+HELP = (
+    "<b>❓ إزاي البوت بيشتغل</b>\n\n"
+    "1️⃣ اختار تخصص أو أكتر من «إضافة تخصص»، أو اكتب شغلك في رسالة.\n"
+    "2️⃣ أول ما تنزل وظيفة تناسبك هتوصلك هنا.\n"
+    "3️⃣ عدّل اختياراتك في أي وقت من «تخصصاتي».\n\n"
+    "<b>الأوامر</b>\n"
+    "/latest أحدث الوظايف\n"
+    "/mine تخصصاتي\n"
+    "/topics إضافة تخصص\n"
+    "/settings الإعدادات\n"
+    "/channel القناة\n"
+    "/stop إيقاف الوظايف\n"
+    "/delete_me حذف بياناتي\n\n"
+    "⚠️ متدفعش فلوس لأي حد مقابل وظيفة أو مقابلة."
+)
+
+
+# ---- building blocks ----
+
+# "›" is mirrored in Arabic text, so it points left there, the way forward.
+
+def keyboard(*rows: list[Button]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[row for row in rows if row])
+
+
+def button(text: str, data: str, style: str | None = None) -> Button:
+    return Button(text=text, callback_data=data, style=style)
+
+
+def grid(buttons: list[Button], longest: int = 17) -> list[list[Button]]:
+    """Two columns, or one when a label would be cut on a phone."""
+    width = 1 if any(len(b.text) > longest for b in buttons) else 2
+    return [buttons[i:i + width] for i in range(0, len(buttons), width)]
+
+
+def chosen(key: str, topics: set[str]) -> bool:
+    """Chosen itself, or covered by a wider choice."""
+    return any(key == t or key.startswith(t + ".") for t in topics)
+
+
+def inside(key: str, topics: set[str]) -> int:
+    return sum(t.startswith(key + ".") for t in topics)
+
+
+def opener(name: str, data: str, whole: bool, count: int) -> Button:
+    """A button that opens another list, and shows what is chosen in it."""
+    if whole:
+        return button(f"✅ {name}", data, GREEN)
+    return button(f"{name} ({count})", data, GREEN) if count else button(name, data)
+
+
+def checkbox(node: Node, topics: set[str]) -> Button:
+    on = chosen(node.key, topics)
+    return button(("✅ " if on else "⬜ ") + node.name, f"t:{node.key}", GREEN if on else None)
+
+
+def plural(n: int, one: str, two: str, few: str, many: str) -> str:
+    """Arabic counting: تخصص واحد، تخصصين، 3 تخصصات، 11 تخصص."""
+    return one if n == 1 else two if n == 2 else f"{n} {few}" if 3 <= n <= 10 else f"{n} {many}"
+
+
+def choices_count(n: int) -> str:
+    return plural(n, "اختيار واحد", "اختيارين", "اختيارات", "اختيار")
+
+
+def jobs_count(n: int) -> str:
+    return plural(n, "وظيفة واحدة", "وظيفتين", "وظايف", "وظيفة")
+
+
+def summary(topics: set[str], taxonomy: Taxonomy, limit: int = 12) -> str:
+    """Choices grouped by domain, one line each."""
+    lines = []
+    for domain in taxonomy.domains:
+        if domain.key in topics:
+            lines.append(f"• <b>{escape(domain.short)}</b>: المجال كله")
+            continue
+        names = []
+        for spec in domain.children:
+            if spec.key in topics:
+                names.append(spec.name)
+            elif branches := [b.name for b in spec.children if b.key in topics]:
+                names.append(f"{spec.name} ({'، '.join(branches)})")
+        if names:
+            more = f" و{len(names) - 6} كمان" if len(names) > 6 else ""
+            lines.append(f"• <b>{escape(domain.short)}</b>: {escape('، '.join(names[:6]))}{more}")
+    if len(lines) > limit:
+        lines = lines[:limit] + [f"و{len(lines) - limit} مجالات كمان"]
+    return "\n".join(lines)
+
+
+def footer(topics: set[str], back: str) -> list[list[Button]]:
+    """The last rows of every choosing screen: finish, then go back."""
+    done = [button(f"✔️ تم ({len(topics)})", "done", BLUE)] if topics else []
+    return [done, [button("🔙 رجوع", back), button("🏠 الرئيسية", "home")]]
+
+
+# ---- main screens ----
+
+async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> View:
+    user, topics = await db.user(user_id), await db.topics(user_id)
+    if not topics:
+        return (
+            f"<b>أهلًا {escape(name)} 👋</b>\n\n"
+            "هنا بتوصلك وظايف مصر اللي في تخصصك بس، أول ما تنزل، ومجانًا.\n\n"
+            "محتاج منك حاجة واحدة: تختار تخصصك.\n\n" + SEARCH_TIP,
+            keyboard([button("🚀 اختار تخصصك", "sec", BLUE)], [button("❓ إزاي البوت بيشتغل", "help")]),
+        )
+    active = user["state"] == "active"
+    received = await db.received(user_id)
+    lines = [
+        "<b>🏠 الرئيسية</b>", "",
+        "🟢 الوظايف شغالة" if active else "⏸ الوظايف متوقفة",
+        f"🎯 عندك {choices_count(len(topics))}",
+        "📬 وصلك آخر 7 أيام: " + (jobs_count(received) if received else "لسه مفيش"),
+    ]
+    first = button(LATEST, "latest", BLUE) if active else button("▶️ شغّل الوظايف", "resume", GREEN)
+    return "\n".join(lines), keyboard(
+        [first],
+        [button(MINE, "mine"), button(ADD, "sec")],
+        [button(SETTINGS, "set"), button("❓ المساعدة", "help")],
+    )
+
+
+def help_screen() -> View:
+    return HELP, keyboard([button("🎯 اختار تخصصك", "sec", BLUE)], [button("🏠 الرئيسية", "home")])
+
+
+async def settings_screen(user_id: int, db: Database) -> View:
+    user = await db.user(user_id)
+    active, general = user["state"] == "active", user["include_general"]
+    text = (
+        "<b>⚙️ الإعدادات</b>\n\n"
+        f"<b>استقبال الوظايف:</b> {'🟢 شغال' if active else '⏸ متوقف'}\n\n"
+        f"<b>الإعلانات العامة:</b> {'✅ شغالة' if general else '⬜ مقفولة'}\n"
+        "<i>إعلانات في مجالك من غير تحديد التخصص، زي «مطلوب مهندسين». "
+        "شغّلها لو عايز فرص أكتر.</i>"
+    )
+    return text, keyboard(
+        [button("⏸ إيقاف الوظايف", "stop") if active else button("▶️ تشغيل الوظايف", "resume", GREEN)],
+        [button("✅ الإعلانات العامة" if general else "⬜ الإعلانات العامة", "gen", GREEN if general else None)],
+        [button("🗑 حذف بياناتي", "del", RED)],
+        [button("🏠 الرئيسية", "home")],
+    )
+
+
+def delete_screen() -> View:
+    return (
+        "<b>🗑 حذف بياناتك</b>\n\nهنمسح حسابك واختياراتك وسجل الوظايف اللي وصلتك. مفيش رجوع في الخطوة دي.\n\n"
+        "لو عايز توقف الرسايل بس، استخدم «إيقاف الوظايف».",
+        keyboard([button("🗑 أيوه، امسح كل حاجة", "delete", RED)], [button("🔙 لا، ارجع", "set")]),
+    )
+
+
+# ---- choosing ----
+
+async def sectors_screen(user_id: int, db: Database, taxonomy: Taxonomy) -> View:
+    topics = await db.topics(user_id)
+    buttons = [
+        opener(s.name, f"s:{s.key}", False, sum(t.split(".")[0] in {d.key for d in s.domains} for t in topics))
+        for s in taxonomy.sectors.values()
+    ]
+    return (
+        "<b>🎯 اختيار التخصص</b>\nالخطوة 1 من 3: اختار القطاع\n\n" + SEARCH_TIP,
+        keyboard(*grid(buttons, 24), *([[button(f"✔️ تم ({len(topics)})", "done", BLUE)]] if topics else []),
+                 [button("🏠 الرئيسية", "home")]),
+    )
+
+
+async def sector_screen(user_id: int, key: str, db: Database, taxonomy: Taxonomy) -> View:
+    topics, sector = await db.topics(user_id), taxonomy.sectors[key]
+    buttons = [opener(d.short, f"d:{d.key}", d.key in topics, inside(d.key, topics)) for d in sector.domains]
+    return (
+        f"<b>{escape(sector.name)}</b>\nالخطوة 2 من 3: اختار المجال",
+        keyboard(*grid(buttons), *footer(topics, "sec")),
+    )
+
+
+async def node_screen(user_id: int, key: str, db: Database, taxonomy: Taxonomy) -> View:
+    """A domain with its specialties, or a specialty with its branches."""
+    topics, node, up = await db.topics(user_id), taxonomy.by_key[key], parent(key)
+    sector = taxonomy.sector(key)
+    whole = chosen(key, topics)
+    path = [sector.name] + ([taxonomy.by_key[up].short] if up else [])
+    count = inside(key, topics)
+    if whole:
+        status = "✅ مختار الكل. دوس على أي واحد لو عايز تستبعده."
+    elif count:
+        status = f"✅ مختار {choices_count(count)}. الاختيار بيتحفظ لوحده."
+    else:
+        status = "دوس على اللي يناسبك، وتقدر تختار أكتر من واحد."
+    title = "اختار الفرع" if up else "الخطوة 3 من 3: اختار التخصص"
+    buttons = [
+        opener(c.name + " ›", f"d:{c.key}", chosen(c.key, topics), inside(c.key, topics))
+        if c.children else checkbox(c, topics)
+        for c in node.children
+    ]
+    everything = f"كل {'فروع' if up else 'تخصصات'} {node.short}"
+    return (
+        f"{escape(' › '.join(path))}\n<b>{escape(node.name)}</b>\n{title}\n\n{status}",
+        keyboard(
+            [button(("✅ " if whole else "⬜ ") + everything, f"w:{key}", GREEN if whole else None)],
+            *grid(buttons),
+            *footer(topics, f"d:{up}" if up else f"s:{sector.key}"),
+        ),
+    )
+
+
+async def search_screen(user_id: int, text: str, db: Database, taxonomy: Taxonomy) -> View:
+    found = taxonomy.search(text[:100])
+    browse = [button("📂 تصفح كل القطاعات", "sec")]
+    if not found:
+        return (
+            f"🔍 ملقتش تخصص باسم «{escape(text[:40])}».\n\n"
+            "جرّب كلمة أبسط، زي «محاسب» أو «فني تكييف»، أو اختار من القطاعات.",
+            keyboard(browse),
+        )
+    topics = await db.topics(user_id)
+    rows = []
+    for key in found:
+        on = chosen(key, topics)
+        opens = not parent(key) or taxonomy.by_key[key].children
+        mark = "✅ " if on else "📂 " if opens else "⬜ "
+        rows.append([button(mark + taxonomy.label(key), f"{'d' if opens else 't'}:{key}", GREEN if on else None)])
+    return f"🔍 نتايج «{escape(text[:40])}»\nاختار اللي يناسبك:", keyboard(*rows, browse)
+
+
+async def done_screen(user_id: int, db: Database, settings: Settings, taxonomy: Taxonomy) -> View:
+    topics = await db.topics(user_id)
+    active = (await db.user(user_id))["state"] == "active"
+    waiting = await db.count_latest(user_id, settings.job_ttl_days)
+    if not active:
+        tail, first = "⏸ الوظايف متوقفة عندك دلوقتي.", button("▶️ شغّل الوظايف", "resume", GREEN)
+    elif waiting:
+        tail = f"🆕 فيه {jobs_count(waiting)} مناسبة ليك نزلت قريب."
+        first = button("📬 ابعتلي الأحدث", "latest", BLUE)
+    else:
+        tail, first = "أول ما تنزل وظيفة مناسبة هتوصلك هنا. 🔔", None
+    return (
+        f"<b>✅ اختياراتك اتحفظت</b>\n\n{summary(topics, taxonomy)}\n\n{tail}",
+        keyboard([first] if first else [], [button(ADD, "sec"), button(MINE, "mine")], [button("🏠 الرئيسية", "home")]),
+    )
+
+
+async def mine_screen(user_id: int, page: int, db: Database, taxonomy: Taxonomy) -> View:
+    topics = await db.topics(user_id)
+    if not topics:
+        return (
+            "<b>🎯 تخصصاتي</b>\n\nلسه مختارتش أي تخصص.\n\n" + SEARCH_TIP,
+            keyboard([button("🚀 اختار تخصصك", "sec", BLUE)], [button("🏠 الرئيسية", "home")]),
+        )
+    order = {key: i for i, key in enumerate(taxonomy.by_key)}
+    keys = sorted(topics, key=lambda k: order.get(k, len(order)))
+    pages = (len(keys) + MINE_PAGE - 1) // MINE_PAGE
+    page = min(max(page, 0), pages - 1)
+    rows = []
+    for key in keys[page * MINE_PAGE:(page + 1) * MINE_PAGE]:
+        whole = "" if parent(key) else " (المجال كله)"
+        rows.append([button(f"✖️ {taxonomy.label(key)}{whole}", f"x:{key}:{page}")])
+    nav = [button("السابق", f"mine:{page - 1}")] if page else []
+    nav += [button("التالي", f"mine:{page + 1}")] if page < pages - 1 else []
+    return (
+        f"<b>🎯 تخصصاتي</b>\nعندك {choices_count(len(keys))}. دوس على أي واحد لحذفه.\n\n{summary(topics, taxonomy)}",
+        keyboard(*rows, nav, [button(ADD, "sec", BLUE), button("🧹 مسح الكل", "clear", RED)],
+                 [button("🏠 الرئيسية", "home")]),
+    )
+
+
+def clear_screen(count: int) -> View:
+    return (
+        f"<b>🧹 مسح الكل</b>\n\nهنمسح {choices_count(count)}، ومش هتوصلك وظايف لحد ما تختار من جديد. متأكد؟",
+        keyboard([button("🧹 أيوه، امسح", "cleared", RED)], [button("🔙 لا، ارجع", "mine")]),
+    )

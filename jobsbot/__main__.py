@@ -5,11 +5,12 @@ import signal
 import asyncpg
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.types import BotCommand
+from aiogram.types import BotCommandScopeChat
 
+from .admin import ADMIN_COMMANDS
 from .config import Settings
 from .db import INSTANCE_LOCK, Database
-from .handlers import build_router
+from .handlers import COMMANDS, build_router
 from .ingest import ingest_channel_post
 from .polling import Poller
 from .sender import Sender
@@ -72,14 +73,12 @@ async def main() -> None:
         dp = Dispatcher(db=db, settings=settings, taxonomy=taxonomy)
         dp.include_router(build_router())
         await bot.delete_webhook(drop_pending_updates=False)
-        await bot.set_my_commands([
-            BotCommand(command="start", description="تشغيل البوت والقائمة"),
-            BotCommand(command="topics", description="اختيار التخصصات"),
-            BotCommand(command="settings", description="اختياراتك"),
-            BotCommand(command="latest", description="أحدث الوظايف"),
-            BotCommand(command="stop", description="إيقاف الوظايف"),
-            BotCommand(command="help", description="المساعدة"),
-        ])
+        await bot.set_my_commands(COMMANDS)
+        for admin_id in settings.admin_ids:
+            try:
+                await bot.set_my_commands(COMMANDS + ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=admin_id))
+            except Exception as e:  # The admin has not opened the bot yet.
+                log.warning("could not set the commands of admin %s: %s", admin_id, e)
 
         stop = asyncio.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):

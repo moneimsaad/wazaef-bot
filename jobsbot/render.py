@@ -1,21 +1,52 @@
+import re
 from html import escape
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .taxonomy import Taxonomy
 
 BODY_LIMIT = 3000
-REASONS = {"no_topic": "التخصص مش واضح", "no_contact": "مفيش وسيلة تواصل", "rules": "ممكن يكون مخالف لقواعد النشر"}
+_WHATSAPP_LINE = re.compile(r"^[^\w\n]*واتساب\s*:\s*(?:https?://)?wa\.me/\S+\s*$", re.MULTILINE)
 
 
 def job_message(job, topics, taxonomy: Taxonomy) -> str:
     """HTML for one job. The text is cut before escaping, so tags never break."""
-    body = job["body"].strip()
+    link = whatsapp(job["contacts"])
+    # The WhatsApp line is replaced by a button.
+    body = _WHATSAPP_LINE.sub("", job["body"]).strip() if link else job["body"].strip()
+    body = re.sub(r"\n{3,}", "\n\n", body)
     shown = body if len(body) <= BODY_LIMIT else body[:BODY_LIMIT].rstrip() + "…"
-    parts = ["<b>" + escape(" • ".join(dict.fromkeys(taxonomy.domain(t).short for t in topics if t in taxonomy.by_key)) or "وظيفة") + "</b>", "", escape(shown)]
+    title, _, rest = shown.partition("\n")
+    fields = " • ".join(dict.fromkeys(taxonomy.domain(t).short for t in topics if t in taxonomy.by_key))
+    parts = [f"💼 <b>{escape(title.strip())}</b>"]
+    if fields:
+        parts.append(f"🏷 <i>{escape(fields)}</i>")
+    if rest.strip():
+        parts += ["", escape(rest.strip())]
     # Links hidden behind words, or contacts that fell in the cut part.
     squeezed = shown.replace(" ", "").replace("-", "")
-    missing = [c for c in job["contacts"] if c not in shown and c not in squeezed][:5]
+    missing = [c for c in job["contacts"] if c not in shown and c not in squeezed and not (link and "wa.me/" in c)][:5]
     if missing:
         parts += ["", "📞 " + escape("\n".join(c[:200] for c in missing))]
-    if job["source_url"]:
-        parts += ["", f'🔗 <a href="{escape(job["source_url"])}">الإعلان الأصلي</a>']
     return "\n".join(parts)
+
+
+def whatsapp(contacts: list[str]) -> str | None:
+    """A chat link for the first Egyptian mobile. Built from digits only, so Telegram always accepts it."""
+    for contact in contacts:
+        if m := re.fullmatch(r"(?:(?:\+|00)?20|0)?(1[0125]\d{8})", contact):
+            return f"https://wa.me/20{m.group(1)}"
+        if m := re.fullmatch(r"(?:https?://)?wa\.me/\+?(\d{10,15})", contact):
+            return f"https://wa.me/{m.group(1)}"
+    return None
+
+
+def job_buttons(job) -> InlineKeyboardMarkup:
+    row = []
+    if link := whatsapp(job["contacts"]):
+        row.append(InlineKeyboardButton(text="💬 واتساب", url=link))
+    if job["source_url"]:
+        row.append(InlineKeyboardButton(text="🔗 الإعلان", url=job["source_url"]))
+    return InlineKeyboardMarkup(
+        inline_keyboard=[row, [InlineKeyboardButton(text="🎯 تعديل تخصصاتي", callback_data="new:mine")]]
+    )

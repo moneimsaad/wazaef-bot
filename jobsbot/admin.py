@@ -1,0 +1,152 @@
+"""Commands and review screens for admins."""
+from html import escape
+
+from aiogram import Bot, F, Router
+from aiogram.filters import BaseFilter, Command, CommandObject
+from aiogram.types import BotCommand, CallbackQuery, InlineKeyboardMarkup, Message
+
+from .config import Settings
+from .db import Database
+from .ingest import Post, ingest
+from .render import job_message
+from .screens import BLUE, GREEN, RED, button, grid, keyboard
+from .taxonomy import Taxonomy
+from .telegram import ack, show
+
+REASONS = {"no_topic": "التخصص مش واضح", "no_contact": "مفيش وسيلة تواصل", "rules": "ممكن يكون مخالف لقواعد النشر"}
+ADMIN_COMMANDS = [
+    BotCommand(command="stats", description="أدمن: الأرقام"),
+    BotCommand(command="review", description="أدمن: مراجعة الإعلانات"),
+    BotCommand(command="post", description="أدمن: نشر إعلان"),
+]
+
+
+class IsAdmin(BaseFilter):
+    async def __call__(self, event: Message | CallbackQuery, settings: Settings) -> bool:
+        return event.from_user is not None and event.from_user.id in settings.admin_ids
+
+
+async def stats_card(db: Database):
+    s = await db.stats()
+    page = "لسه" if s["web_minutes"] is None else f"من {s['web_minutes']} دقيقة"
+    text = (
+        "<b>📊 أرقام البوت</b>\n\n"
+        "<b>المشتركين</b>\n"
+        f"نشط: {s['active']} (منهم {s['no_topics']} من غير تخصص)\n"
+        f"متوقف: {s['stopped']}\n"
+        f"حظر البوت: {s['blocked']}\n\n"
+        "<b>آخر 24 ساعة</b>\n"
+        f"وظايف اتنشرت: {s['published']}\n"
+        f"إعلانات مكررة: {s['duplicates']}\n"
+        f"رسايل اتبعتت: {s['sent']}\n\n"
+        "<b>دلوقتي</b>\n"
+        f"في الطابور: {s['queued']}\n"
+        f"رسايل فشلت: {s['failed']}\n"
+        f"محتاج مراجعة: {s['review']}\n"
+        f"آخر قراءة لصفحة القناة: {page}"
+    )
+    review = [button(f"🔎 مراجعة ({s['review']})", "a:review", BLUE)] if s["review"] else []
+    return text, keyboard(review, [button("🔄 تحديث", "a:stats")])
+
+
+async def review_card(job, db: Database, taxonomy: Taxonomy):
+    topics = await db.job_topics(job["id"])
+    text = f"🔎 <b>مراجعة #{job['id']}</b> - {REASONS[job['review_reason']]}\n\n" + job_message(
+        job, sorted(topics), taxonomy
+    )
+    text += "\n\nالتصنيف: " + (escape("، ".join(taxonomy.label(t) for t in sorted(topics)[:8])) or "غير مصنف")
+    rows = [[button("✅ نشر", f"r:ok:{job['id']}", GREEN)]] if topics else []
+    rows.append([button("🎯 تحديد التخصص", f"r:cat:{job['id']}"), button("❌ رفض", f"r:no:{job['id']}", RED)])
+    return text, keyboard(*rows)
+
+
+def picker(job_id: int, action: str, rest: list[str], taxonomy: Taxonomy) -> InlineKeyboardMarkup:
+    """The same sector -> domain -> specialty path users follow."""
+    if action == "cat":
+        buttons = [button(s.name, f"r:sec:{job_id}:{s.key}") for s in taxonomy.sectors.values()]
+        whole, back, longest = [], f"r:card:{job_id}", 24
+    elif action == "sec":
+        buttons = [button(d.short, f"r:dom:{job_id}:{d.key}") for d in taxonomy.sectors[rest[0]].domains]
+        whole, back, longest = [], f"r:cat:{job_id}", 17
+    else:
+        domain = taxonomy.by_key[rest[0]]
+        buttons = [button(s.name, f"r:set:{job_id}:{s.key}") for s in domain.children]
+        whole = [button(f"{domain.short}: تخصص غير محدد", f"r:set:{job_id}:{domain.key}")]
+        back, longest = f"r:sec:{job_id}:{taxonomy.sector(domain.key).key}", 17
+    return keyboard(*grid(buttons, longest), whole, [button("🔙 رجوع", back), button("❌ رفض", f"r:no:{job_id}", RED)])
+
+
+def build_admin_router() -> Router:
+    admin = Router()
+    admin.message.filter(IsAdmin(), F.chat.type == "private")
+    admin.callback_query.filter(IsAdmin())
+
+    @admin.message(Command("stats", "admin"))
+    async def stats(message: Message, db: Database):
+        text, markup = await stats_card(db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+    @admin.message(Command("post"))
+    async def post(message: Message, command: CommandObject, db: Database, settings: Settings, taxonomy: Taxonomy):
+        source, text = message, command.args
+        if not text and message.reply_to_message:
+            source = message.reply_to_message
+            text = source.text or source.caption
+        if not text:
+            await message.answer("اكتب الإعلان بعد /post أو رد بـ /post على رسالة فيها الإعلان.")
+            return
+        status = await ingest(Post.from_message(source, text), db, settings, taxonomy, manual=True)
+        await message.answer({
+            "published": "✅ اتنشر واتضاف لطابور الإرسال.",
+            "review": "🔎 محتاج مراجعة: /review",
+            "duplicate": "♻️ الإعلان ده متسجل قبل كده.",
+            "archived": "الإعلان ده أقدم من المدة المسموحة.",
+            "ignored": "مفيش نص إعلان في الرسالة دي.",
+            "seen": "♻️ الرسالة دي متسجلة قبل كده.",
+        }[status])
+
+    @admin.message(Command("review"))
+    async def review(message: Message, db: Database, taxonomy: Taxonomy):
+        job = await db.next_review()
+        if job is None:
+            await message.answer("مفيش إعلانات محتاجة مراجعة 👌")
+            return
+        text, markup = await review_card(job, db, taxonomy)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+    @admin.callback_query(F.data.in_({"a:stats", "a:review"}))
+    async def panel(query: CallbackQuery, bot: Bot, db: Database, taxonomy: Taxonomy):
+        await ack(query)
+        job = await db.next_review() if query.data == "a:review" else None
+        await show(query, bot, *(await review_card(job, db, taxonomy) if job else await stats_card(db)))
+
+    @admin.callback_query(F.data.startswith("r:"))
+    async def review_action(query: CallbackQuery, bot: Bot, db: Database, taxonomy: Taxonomy):
+        _, action, raw_id, *rest = query.data.split(":")
+        job_id = int(raw_id)
+        job = await db.review_job(job_id)
+        if job is None:
+            await ack(query, "الإعلان ده اتراجع خلاص.", alert=True)
+            return
+        if action in ("card", "cat", "sec", "dom"):
+            text, markup = await review_card(job, db, taxonomy)
+            if action != "card":
+                markup = picker(job_id, action, rest, taxonomy)
+            await show(query, bot, text, markup)
+            await ack(query)
+            return
+        if action == "no":
+            await db.reject(job_id)
+            result = "❌ اترفض."
+        else:
+            topics = {rest[0]} if action == "set" and rest[0] in taxonomy.by_key else None
+            count = await db.approve(job_id, topics)
+            result = "اتراجع خلاص." if count is None else f"✅ اتنشر لـ {count} مستخدم."
+        await ack(query, result)
+        following = await db.next_review()
+        if following is None:
+            await show(query, bot, result + "\nخلصت المراجعة 👌", keyboard([button("📊 الأرقام", "a:stats")]))
+        else:
+            await show(query, bot, *await review_card(following, db, taxonomy))
+
+    return admin

@@ -34,9 +34,15 @@ docker compose logs -f bot
 
 ## أوامر المستخدم
 
-`/start` `/topics` `/settings` `/latest` `/channel` `/stop` `/delete_me` `/id` `/help`
+`/start` `/latest` `/mine` `/topics` `/settings` `/channel` `/stop` `/delete_me` `/id` `/help`
 
 أو يكتب شغله في رسالة عادية («فني تكييف») والبوت يقترح عليه التخصص.
+
+## مسار الاختيار
+
+قطاع (12) ← مجال (77) ← تخصص ← فرع لو موجود ← «تم» وملخص. كل ضغطة بتتحفظ فورًا.
+القطاعات في `jobsbot/sectors.yaml`: للعرض بس، ونقل مجال من قطاع لقطاع مبيأثرش على اختيارات حد.
+النصوص والشاشات كلها في `jobsbot/screens.py`.
 
 ## مين بيوصله إيه
 

@@ -1,4 +1,4 @@
-"""The specialty tree (taxonomy.yaml) and the classifier (keywords.yaml).
+"""The specialty tree (taxonomy.yaml, sectors.yaml) and the classifier (keywords.yaml).
 
 A key is a path: "f9" (domain), "f9.s1" (specialty), "f9.s1.c1" (branch).
 """
@@ -42,20 +42,34 @@ def _pattern(keyword: str) -> str:
     return r"(?<![\w.])" + _GAP.join(out) + r"(?!\w)"
 
 
+@dataclass
+class Sector:
+    """A group of domains. It only organises the menus and is never stored as a choice."""
+    key: str
+    name: str
+    domains: list[Node]
+
+
 class Taxonomy:
-    def __init__(self, tree: dict, keywords: dict):
+    def __init__(self, tree: dict, keywords: dict, sectors: dict):
         self.domains: list[Node] = []
         self.by_key: dict[str, Node] = {}
         self._paths: dict[str, str] = {}
         for key, d in tree.items():
             self.domains.append(self._node(key, d["name"], d["name"], d.get("specialties"), d.get("short")))
         self._compile(keywords)
+        listed = [k for s in sectors.values() for k in s["domains"]]
+        if sorted(listed) != sorted(tree):
+            wrong = set(listed) ^ set(tree) or {k for k in listed if listed.count(k) > 1}
+            raise ValueError(f"sectors.yaml: every domain must appear exactly once, check {sorted(wrong)}")
+        self.sectors = {k: Sector(k, s["name"], [self.by_key[d] for d in s["domains"]]) for k, s in sectors.items()}
+        self._sector_of = {d.key: s for s in self.sectors.values() for d in s.domains}
 
     @classmethod
     def load(cls) -> "Taxonomy":
         def read(name):
             return yaml.safe_load((_HERE / name).read_text(encoding="utf-8"))
-        return cls(read("taxonomy.yaml"), read("keywords.yaml"))
+        return cls(read("taxonomy.yaml"), read("keywords.yaml"), read("sectors.yaml"))
 
     def _node(self, key, name, path, children, short=None) -> Node:
         if not re.fullmatch(r"f\d+(\.s\d+(\.c\d+)?)?", key):
@@ -98,6 +112,9 @@ class Taxonomy:
 
     def domain(self, key: str) -> Node:
         return self.by_key[key.split(".")[0]]
+
+    def sector(self, key: str) -> Sector:
+        return self._sector_of[key.split(".")[0]]
 
     def label(self, key: str) -> str:
         """"محاسبة › ضرائب": many specialty names mean nothing without their domain."""

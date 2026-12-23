@@ -18,6 +18,14 @@ LEASE_SECONDS = 180
 MATCH = """(starts_with(jt.topic || '.', ut.topic || '.')
             OR (starts_with(ut.topic, jt.topic || '.') AND (jt.topic LIKE '%.%' OR u.include_general)))"""
 
+# Published, still fresh jobs that suit user $1 and did not reach them. $2 = days.
+UNSEEN = f"""FROM jobs j JOIN users u ON u.id = $1
+    LEFT JOIN deliveries d ON d.job_id = j.id AND d.user_id = $1
+    WHERE j.status = 'published' AND j.published_at > now() - make_interval(days => $2)
+      AND u.state = 'active' AND (d.job_id IS NULL OR d.status = 'cancelled')
+      AND EXISTS (SELECT 1 FROM job_topics jt JOIN user_topics ut ON ut.user_id = $1 AND {MATCH}
+                  WHERE jt.job_id = j.id)"""
+
 
 @dataclass(frozen=True)
 class NewJob:
@@ -158,19 +166,23 @@ class Database:
     async def queue_latest(self, user_id: int, ttl_days: int, limit: int = 5) -> int:
         """Queue the newest matching jobs the user has not received yet."""
         result = await self.pool.execute(
-            f"""INSERT INTO deliveries (user_id, job_id)
-               SELECT $1, j.id FROM jobs j JOIN users u ON u.id = $1
-               LEFT JOIN deliveries d ON d.job_id = j.id AND d.user_id = $1
-               WHERE j.status = 'published' AND j.published_at > now() - make_interval(days => $2)
-                 AND u.state = 'active' AND (d.job_id IS NULL OR d.status = 'cancelled')
-                 AND EXISTS (SELECT 1 FROM job_topics jt JOIN user_topics ut ON ut.user_id = $1 AND {MATCH}
-                     WHERE jt.job_id = j.id)
-               ORDER BY j.published_at DESC LIMIT $3
-               ON CONFLICT (user_id, job_id) DO UPDATE SET status = 'pending', next_attempt_at = now()
-               WHERE deliveries.status = 'cancelled'""",
+            f"""INSERT INTO deliveries (user_id, job_id) SELECT $1, j.id {UNSEEN}
+                ORDER BY j.published_at DESC LIMIT $3
+                ON CONFLICT (user_id, job_id) DO UPDATE SET status = 'pending', next_attempt_at = now()
+                WHERE deliveries.status = 'cancelled'""",
             user_id, ttl_days, limit,
         )
         return int(result.split()[-1])
+
+    async def count_latest(self, user_id: int, ttl_days: int) -> int:
+        return await self.pool.fetchval(f"SELECT count(*) {UNSEEN}", user_id, ttl_days)
+
+    async def received(self, user_id: int) -> int:
+        """Jobs delivered to the user in the last 7 days."""
+        return await self.pool.fetchval(
+            """SELECT count(*) FROM deliveries WHERE user_id = $1 AND status = 'sent'
+               AND sent_at > now() - interval '7 days'""", user_id
+        )
 
     async def cursor(self, chat_id: int) -> int | None:
         return await self.pool.fetchval("SELECT last_id FROM web_cursor WHERE chat_id = $1", chat_id)

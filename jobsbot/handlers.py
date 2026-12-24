@@ -3,7 +3,7 @@ import logging
 import re
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
     BotCommand,
@@ -22,6 +22,7 @@ from . import setup
 from .admin import build_admin_router
 from .config import Settings
 from .db import Database
+from .invite import CannotCheck, channel_of, check
 from .places import PLACES
 from .render import REPORT_REASONS, job_buttons, job_message, report_buttons
 from .taxonomy import Taxonomy, parent
@@ -83,8 +84,21 @@ async def send_job(bot: Bot, user_id: int, job, taxonomy: Taxonomy, saved: bool 
     )
 
 
+async def remember_name(handler, event: Message | CallbackQuery, data: dict):
+    """Keep the name the admin sees up to date. After the handler: /start is what stores a new user."""
+    result = await handler(event, data)
+    if event.from_user and not event.from_user.is_bot:
+        try:
+            await data["db"].set_name(event.from_user.id, event.from_user.full_name, event.from_user.username)
+        except Exception:
+            log.exception("could not store a name")
+    return result
+
+
 def build_router() -> Router:
     router = Router()
+    router.message.outer_middleware(remember_name)
+    router.callback_query.outer_middleware(remember_name)
     router.include_router(build_admin_router())
     user = Router()
     user.message.filter(F.chat.type == "private")
@@ -162,8 +176,9 @@ def build_router() -> Router:
 
     @user.message(Command("settings"))
     @user.message(F.text == ui.SETTINGS)
-    async def settings_menu(message: Message, db: Database):
-        await reply(message, await ui.settings_screen(message.from_user.id, db))
+    async def settings_menu(message: Message, db: Database, settings: Settings):
+        uid = message.from_user.id
+        await reply(message, await ui.settings_screen(uid, db, uid in settings.admin_ids))
 
     @user.message(Command("channel"))
     async def channel(message: Message, settings: Settings):
@@ -239,6 +254,24 @@ def build_router() -> Router:
         await bot.send_message(
             query.from_user.id, "لو حبيت ترجع، ابعت /start", reply_markup=ReplyKeyboardRemove()
         )
+
+    @user.callback_query(F.data == "joined")
+    async def joined(query: CallbackQuery, bot: Bot, db: Database, settings: Settings):
+        """Pressed on the card that invites to the channel."""
+        channel = channel_of(settings)
+        try:
+            inside = channel and await check(bot, db, channel, query.from_user.id)
+        except (CannotCheck, TelegramAPIError) as e:
+            log.warning("could not check a membership: %s", e)
+            await ack(query, "مش قادر أتأكد دلوقتي. جرّب بعد شوية.", alert=True)
+            return
+        if not inside:
+            await ack(query, "لسه مش لاقيك في القناة. دوس «اشترك في القناة» الأول، وبعدين ارجع هنا.", alert=True)
+            return
+        await ack(query, "نورت القناة 🎉")
+        await db.set_invite_message(query.from_user.id, None)  # the card becomes the thanks, and stays
+        await show(query, bot, "🎉 <b>نورت القناة!</b>\n\nوظايف تخصصك هتفضل توصلك هنا في البوت.",
+                   ui.keyboard([ui.button("🏠 الرئيسية", "home")]))
 
     @user.callback_query(F.data == "latest")
     async def latest_button(query: CallbackQuery, db: Database, settings: Settings):
@@ -353,7 +386,8 @@ def build_router() -> Router:
             elif action == "stop":
                 await db.deactivate(uid)
                 note = "⏸ الوظايف اتوقفت"
-            view = await (ui.alerts_screen if setup.in_step(step, action) else ui.settings_screen)(uid, db)
+            view = await (ui.alerts_screen(uid, db) if setup.in_step(step, action)
+                          else ui.settings_screen(uid, db, uid in settings.admin_ids))
         elif action == "del":
             view = ui.delete_screen()
         elif action == "help":

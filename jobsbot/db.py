@@ -28,6 +28,7 @@ WORK = """(COALESCE(j.min_years, 0) <= COALESCE(u.experience, 99)
            AND (u.work = '{}' OR u.work && j.traits OR NOT u.work_strict AND NOT 'full' = ANY(j.traits)))"""
 # Nothing interrupts a new user during the guided setup. Whoever leaves it halfway is served after an hour.
 SETTLED = "(u.setup IS NULL OR u.setup < 0 OR u.created_at < now() - interval '1 hour')"
+INVITE_HOURS = (10, 22)  # Cairo time: cards that invite to the channel go out only between these
 QUIET_NOW = "extract(hour FROM now() AT TIME ZONE 'Africa/Cairo') NOT BETWEEN 8 AND 22"  # 23:00 to 08:00
 
 # What the message of job j needs. Each number is "domain number mine|other", for user {user}.
@@ -46,6 +47,13 @@ UNSEEN = f"""FROM jobs j JOIN users u ON u.id = $1
       AND (d.job_id IS NULL OR d.status = 'cancelled' OR d.status = 'pending' AND u.quiet AND NOT d.asked)
       AND EXISTS (SELECT 1 FROM job_topics jt JOIN user_topics ut ON ut.user_id = $1 AND {MATCH}
                   WHERE jt.job_id = j.id)"""
+
+
+INVITES_PER_DAY = 3
+PEOPLE = {
+    "all": "state = 'active'", "in": "state = 'active' AND in_channel", "out": "state = 'active' AND NOT in_channel",
+    "gone": "state <> 'active'",
+}
 
 
 @dataclass(frozen=True)
@@ -148,6 +156,87 @@ class Database:
                 "DELETE FROM user_topics WHERE user_id = $1 AND topic = ANY($2)", user_id, list(old - new)
             )
             await con.execute("INSERT INTO user_topics SELECT $1, unnest($2::text[])", user_id, list(new - old))
+
+    # ---- who the users are, and inviting them to the channel (invite.py) ----
+
+    async def set_name(self, user_id: int, name: str, username: str | None) -> None:
+        """Only for a known user: a stranger is not stored just for being seen."""
+        await self.pool.execute(
+            """UPDATE users SET name = $2, username = $3
+               WHERE id = $1 AND (name, username) IS DISTINCT FROM ($2, $3)""", user_id, name[:200], username
+        )
+
+    async def option(self, name: str, default: int) -> int:
+        value = await self.pool.fetchval("SELECT value FROM options WHERE name = $1", name)
+        return default if value is None else value
+
+    async def set_option(self, name: str, value: int) -> None:
+        await self.pool.execute(
+            "INSERT INTO options VALUES ($1, $2) ON CONFLICT (name) DO UPDATE SET value = $2", name, value
+        )
+
+    async def to_check(self, limit: int = 50) -> list[asyncpg.Record]:
+        """Users whose membership of the channel is old news, and those due for a card (due)."""
+        per_day = await self.option("invites", INVITES_PER_DAY)
+        first, last = INVITE_HOURS
+        return await self.pool.fetch(
+            f"""SELECT * FROM (
+                    SELECT id, invite_count, invite_message, checked_at,
+                           $1 > 0 AND in_channel IS NOT TRUE AND {SETTLED}
+                           AND extract(hour FROM now() AT TIME ZONE 'Africa/Cairo') >= {first}
+                           AND extract(hour FROM now() AT TIME ZONE 'Africa/Cairo') < {last}
+                           AND (invited_at IS NULL
+                                OR invited_at <= now() - interval '{last - first} hours' / greatest($1, 1)) AS due
+                    FROM users u WHERE state = 'active') u
+                WHERE checked_at IS NULL OR checked_at < now() - interval '12 hours'
+                   OR due AND checked_at < now() - interval '10 minutes'
+                ORDER BY checked_at NULLS FIRST, id LIMIT $2""", per_day, limit
+        )
+
+    async def set_membership(self, user_id: int, inside: bool) -> None:
+        await self.pool.execute("UPDATE users SET in_channel = $2, checked_at = now() WHERE id = $1", user_id, inside)
+
+    async def touch_check(self, user_id: int) -> None:
+        await self.pool.execute("UPDATE users SET checked_at = now() WHERE id = $1", user_id)
+
+    async def claim_invite(self, user_id: int) -> None:
+        await self.pool.execute(
+            "UPDATE users SET invited_at = now(), invite_count = invite_count + 1 WHERE id = $1", user_id
+        )
+
+    async def set_invite_message(self, user_id: int, message_id: int | None) -> None:
+        await self.pool.execute("UPDATE users SET invite_message = $2 WHERE id = $1", user_id, message_id)
+
+    async def jobs_today(self) -> int:
+        return await self.pool.fetchval(
+            "SELECT count(*) FROM jobs WHERE status = 'published' AND posted_at > now() - interval '1 day'"
+        )
+
+    async def invite_stats(self) -> asyncpg.Record:
+        return await self.pool.fetchrow(
+            """SELECT count(*) FILTER (WHERE in_channel) AS inside,
+                      count(*) FILTER (WHERE NOT in_channel) AS outside,
+                      count(*) FILTER (WHERE in_channel IS NULL) AS unknown,
+                      count(*) FILTER (WHERE invite_count > 0) AS invited,
+                      count(*) FILTER (WHERE invite_count > 0 AND in_channel) AS won
+               FROM users WHERE state = 'active'"""
+        )
+
+    async def people(self, which: str, page: int, size: int, text: str = "") -> tuple[int, list[asyncpg.Record]]:
+        """One page of subscribers for the admin, newest first, and how many there are in all."""
+        where = PEOPLE[which]
+        args = []
+        if text:
+            where = "(strpos(lower(name), lower($1)) > 0 OR strpos(lower(username), lower($1)) > 0 OR id::text = $1)"
+            args = [text]
+        total = await self.pool.fetchval(f"SELECT count(*) FROM users WHERE {where}", *args)
+        rows = await self.pool.fetch(
+            f"""SELECT id, name, username, state, in_channel, places, setup,
+                       to_char(created_at AT TIME ZONE 'Africa/Cairo', 'FMDD/FMMM/YYYY') AS day,
+                       ARRAY(SELECT topic FROM user_topics WHERE user_id = users.id ORDER BY topic) AS topics
+                FROM users WHERE {where} ORDER BY created_at DESC, id DESC LIMIT {size} OFFSET {page * size}""", *args
+        )
+        return total, rows
 
     async def apply_merges(self, taxonomy: Taxonomy) -> int:
         """Move stored choices and job topics off specialties that merged.yaml retired."""

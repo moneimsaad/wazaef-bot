@@ -4,12 +4,14 @@ from html import escape
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import BaseFilter, Command, CommandObject
-from aiogram.types import BotCommand, CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import BotCommand, CallbackQuery, InlineKeyboardMarkup, LinkPreviewOptions, Message
 
 from .check import report, run_checks
 from .config import Settings
-from .db import Database
+from .db import INVITES_PER_DAY, Database
 from .ingest import Post, ingest
+from .invite import card, channel_of
+from .places import PLACES
 from .render import REPORT_REASONS, job_message
 from .screens import BLUE, GREEN, RED, button, grid, rows_of, keyboard
 from .taxonomy import Taxonomy
@@ -19,6 +21,8 @@ REASONS = {"no_topic": "التخصص مش واضح", "no_contact": "مفيش و�
            "reports": "المشتركين بلّغوا عنه"}
 ADMIN_COMMANDS = [
     BotCommand(command="stats", description="أدمن: الأرقام"),
+    BotCommand(command="users", description="أدمن: المشتركين"),
+    BotCommand(command="invite", description="أدمن: كارت الاشتراك في القناة"),
     BotCommand(command="review", description="أدمن: مراجعة الإعلانات"),
     BotCommand(command="post", description="أدمن: نشر إعلان"),
     BotCommand(command="broadcast", description="أدمن: رسالة لكل المشتركين"),
@@ -55,7 +59,73 @@ async def stats_card(db: Database):
         f"آخر قراءة لصفحة القناة: {page}"
     )
     review = [button(f"🔎 مراجعة ({s['review']})", "a:review", BLUE)] if s["review"] else []
-    return text, keyboard(review, [button("📈 الطلب والمصادر", "a:growth"), button("🔄 تحديث", "a:stats")])
+    return text, keyboard(review, [button("👥 المشتركين", "a:users:all:0"), button("📢 كارت القناة", "a:invite")],
+                          [button("📈 الطلب والمصادر", "a:growth"), button("🔄 تحديث", "a:stats")])
+
+
+PEOPLE_PAGE = 10
+PEOPLE_NAMES = {"all": "👥 الكل", "in": "📢 في القناة", "out": "🚫 مش في القناة", "gone": "⏸ وقفوا"}
+
+
+def person(user, taxonomy: Taxonomy) -> str:
+    """Two lines about one subscriber. The name opens their chat."""
+    name = escape((user["name"] or "").strip() or f"مشترك {user['id']}")
+    line = f'<b><a href="tg://user?id={user["id"]}">{name}</a></b>'
+    if user["username"]:
+        line += f" @{user['username']}"
+    domains = list(dict.fromkeys(t.split(".")[0] for t in user["topics"]))
+    fields = "، ".join(escape(taxonomy.by_key[d].short) for d in domains[:3] if d in taxonomy.by_key)
+    if len(domains) > 3:
+        fields += f" +{len(domains) - 3}"
+    where = PLACES.label(user["places"][:3]) + (f" +{len(user['places']) - 3}" if len(user["places"]) > 3 else "")
+    member = {True: "📢 في القناة", False: "🚫 مش في القناة", None: "❔ لسه متفحصش"}[user["in_channel"]]
+    state = {"active": member, "stopped": "⏸ موقّف الوظايف", "blocked": "⛔ حظر البوت"}[user["state"]]
+    return f"{line}\n{state} • {fields or 'من غير تخصص'} • {where or 'كل المحافظات'} • من {user['day']}"
+
+
+async def people_card(which: str, page: int, db: Database, taxonomy: Taxonomy, text: str = ""):
+    total, users = await db.people(which, page, PEOPLE_PAGE, text)
+    pages = max(1, -(-total // PEOPLE_PAGE))
+    if page >= pages:  # the list got shorter since the button was made
+        return await people_card(which, pages - 1, db, taxonomy, text)
+    title = f"🔍 نتيجة «{escape(text[:40])}»" if text else PEOPLE_NAMES[which]
+    lines = [f"{page * PEOPLE_PAGE + i}. {person(u, taxonomy)}" for i, u in enumerate(users, 1)]
+    body = f"<b>{title}</b>: {total}" + (f" (صفحة {page + 1} من {pages})" if pages > 1 and not text else "")
+    body += "\n\n" + ("\n\n".join(lines) or "مفيش حد هنا.")
+    if text and total > len(users):
+        body += f"\n\nدول أول {len(users)}. اكتب اسم أدق."
+    elif not text:
+        body += "\n\n<i>دوس على الاسم تفتح الشات. للبحث: /users واسم الشخص</i>"
+    pager = []
+    if not text and page:
+        pager.append(button("◀️ اللي قبل", f"a:users:{which}:{page - 1}"))
+    if not text and page + 1 < pages:
+        pager.append(button("اللي بعد ▶️", f"a:users:{which}:{page + 1}"))
+    filters = [button(name, f"a:users:{key}:0", BLUE if key == which and not text else None)
+               for key, name in PEOPLE_NAMES.items()]
+    return body, keyboard(pager, filters[:2], filters[2:], [button("🔙 الأرقام", "a:stats")])
+
+
+async def invite_card(db: Database, settings: Settings):
+    channel, per_day, s = channel_of(settings), await db.option("invites", INVITES_PER_DAY), await db.invite_stats()
+    if channel is None:
+        return ("مفيش قناة عامة. حط ‎@اسم_القناة في SOURCE_CHANNELS.", keyboard([button("🔙 الأرقام", "a:stats")]))
+    text = (
+        "<b>📢 كارت الاشتراك في القناة</b>\n\n"
+        f"بيتبعت للمشتركين في البوت اللي مش في @{channel}، من 10 الصبح لـ 10 بالليل. "
+        "أول ما الواحد يشترك بيبطل يوصله، والكارت الجديد بيمسح اللي قبله.\n\n"
+        f"<b>الحالة:</b> {f'🟢 {per_day} في اليوم' if per_day else '⏸ متوقف'}\n\n"
+        f"في القناة: {s['inside']}\n"
+        f"مش في القناة: {s['outside']}\n"
+        f"لسه متفحصوش: {s['unknown']}\n"
+        f"وصلهم الكارت: {s['invited']}، منهم {s['won']} في القناة دلوقتي"
+    )
+    times = [button(f"✅ {n}" if n == per_day else str(n), f"a:invites:{n}", GREEN if n == per_day else None)
+             for n in (1, 2, 3, 4, 6)]
+    switch = [button("⏸ وقف الكارت", "a:invites:0", RED)] if per_day else []
+    return text + "\n\nكام مرة في اليوم؟", keyboard(
+        times, switch, [button("👁 شوف الكارت", "a:sample")], [button("🔙 الأرقام", "a:stats")]
+    )
 
 
 async def growth_card(db: Database, taxonomy: Taxonomy):
@@ -182,6 +252,37 @@ def build_admin_router() -> Router:
             await db.stop_broadcast(int(raw_id))
         await ack(query)
         await show(query, bot, *await broadcast_card(int(raw_id), db))
+
+    @admin.message(Command("users"))
+    async def people(message: Message, command: CommandObject, db: Database, taxonomy: Taxonomy):
+        text, markup = await people_card("all", 0, db, taxonomy, (command.args or "").strip().lstrip("@"))
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+    @admin.callback_query(F.data.regexp(r"^a:users:(all|in|out|gone):\d{1,6}$"))
+    async def people_page(query: CallbackQuery, bot: Bot, db: Database, taxonomy: Taxonomy):
+        _, _, which, page = query.data.split(":")
+        await ack(query)
+        await show(query, bot, *await people_card(which, int(page), db, taxonomy))
+
+    @admin.message(Command("invite"))
+    async def invite(message: Message, db: Database, settings: Settings):
+        text, markup = await invite_card(db, settings)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+    @admin.callback_query(F.data.regexp(r"^a:(invite|invites:[012346])$"))
+    async def invite_action(query: CallbackQuery, bot: Bot, db: Database, settings: Settings):
+        if query.data != "a:invite":
+            await db.set_option("invites", int(query.data[-1]))
+        await ack(query)
+        await show(query, bot, *await invite_card(db, settings))
+
+    @admin.callback_query(F.data == "a:sample")
+    async def sample(query: CallbackQuery, bot: Bot, db: Database, settings: Settings):
+        await ack(query)
+        if channel := channel_of(settings):
+            text, markup = card(channel, 0, await db.jobs_today())
+            await bot.send_message(query.from_user.id, text, reply_markup=markup, parse_mode="HTML",
+                                   link_preview_options=LinkPreviewOptions(is_disabled=True))
 
     @admin.message(Command("review"))
     async def review(message: Message, db: Database, taxonomy: Taxonomy):

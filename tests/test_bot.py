@@ -5,7 +5,7 @@ from html import unescape
 from pathlib import Path
 
 import pytest
-from aiogram.methods import CopyMessage, EditMessageText, SendMessage
+from aiogram.methods import CopyMessage, DeleteMessage, EditMessageText, SendMessage
 from aiogram.exceptions import (
     TelegramBadRequest, TelegramConflictError, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramUnauthorizedError,
 )
@@ -16,6 +16,8 @@ from jobsbot import screens as ui
 from jobsbot.channel import ChannelEditor
 from jobsbot.check import run_checks
 from jobsbot.config import Settings
+from jobsbot import db as database
+from jobsbot.invite import CannotCheck, Inviter
 from jobsbot.import_old import import_state
 from jobsbot.ingest import ingest_channel_post
 from jobsbot.polling import Poller
@@ -1022,3 +1024,115 @@ async def test_public_page_reader(feed, make, bot, db, settings, taxonomy, monke
     with pytest.raises(TypeError):
         await reader.read("jobs_eg", -5)
     assert await db.cursor(-5) == 10  # a failed read is repeated
+
+
+@pytest.fixture
+def inviter(bot, db, settings, sender, monkeypatch):
+    monkeypatch.setattr(database, "INVITE_HOURS", (0, 24))  # whatever the hour of the test
+    sender.limiter.interval = 0
+    return Inviter(bot, db, settings, sender.limiter, None)
+
+
+def cards(tg, user):
+    return [c for c in tg.calls if isinstance(c, SendMessage) and c.chat_id == user and c.reply_markup
+            and any(b.callback_data == "joined" for row in c.reply_markup.inline_keyboard for b in row)]
+
+
+async def later(db, hours):
+    await db.pool.execute(
+        "UPDATE users SET checked_at = checked_at - $1::interval, invited_at = invited_at - $1::interval", timedelta(hours=hours))
+
+
+async def test_card_repeats_until_the_user_joins(feed, make, db, tg, inviter):
+    for user in (1, 2, 3, 4):
+        await subscribe(feed, make, user, R)
+    await feed(make.text(3, "/stop"), make.text(5, "/start"))  # 5 is still in the guided setup
+    tg.members = {2}
+    await inviter.step()
+    await inviter.step()
+    assert [len(cards(tg, u)) for u in (1, 2, 3, 4, 5)] == [1, 0, 0, 1, 0]
+    assert "t.me/jobs_eg" in cards(tg, 1)[0].text
+    await later(db, 7)
+    await inviter.step()
+    assert len(cards(tg, 1)) == 1  # three a day: every 8 hours of this 24-hour window
+    await later(db, 1.1)
+    await inviter.step()
+    assert len(cards(tg, 1)) == 2 and cards(tg, 1)[0].text != cards(tg, 1)[1].text
+    assert [c.chat_id for c in tg.calls if isinstance(c, DeleteMessage)] == [1, 4]
+
+    await feed(make.press(1, "joined"))
+    assert "لسه مش لاقيك" in tg.alerts()[-1]
+    tg.members = {1, 2, 4}
+    await feed(make.press(1, "joined"))
+    assert "نورت القناة" in tg.last_view().text
+    await later(db, 13)
+    await inviter.step()
+    assert len(cards(tg, 1)) == 2 and len(cards(tg, 4)) == 2
+    assert [c.chat_id for c in tg.calls if isinstance(c, DeleteMessage)] == [1, 4, 4]  # 4 joined by himself; the thanks of 1 stay
+    tg.members = {2}  # left the channel: invited again
+    await later(db, 13)
+    await inviter.step()
+    await later(db, 0.2)
+    await inviter.step()
+    assert len(cards(tg, 1)) == 3
+
+
+async def test_card_waits_for_the_day_and_obeys_the_admin(feed, make, db, tg, inviter, monkeypatch):
+    await subscribe(feed, make, 1, R)
+    monkeypatch.setattr(database, "INVITE_HOURS", (24, 36))  # never now
+    await inviter.step()
+    assert not cards(tg, 1)
+    monkeypatch.setattr(database, "INVITE_HOURS", (0, 24))
+    await feed(make.press(ADMIN, "a:invites:0"))
+    await later(db, 1)
+    await inviter.step()
+    assert not cards(tg, 1) and "متوقف" in tg.last_view().text
+    await feed(make.press(1, "a:invites:6"))  # not an admin
+    await inviter.step()
+    assert not cards(tg, 1)
+    await feed(make.press(ADMIN, "a:invites:6"))
+    await inviter.step()
+    assert len(cards(tg, 1)) == 1
+
+
+async def test_card_when_telegram_refuses(feed, make, db, tg, inviter):
+    await subscribe(feed, make, 1, R)
+    await subscribe(feed, make, 2, R)
+    tg.member_error = lambda m: TelegramBadRequest(m, "Bad Request: member list is inaccessible")
+    with pytest.raises(CannotCheck):
+        await inviter.step()
+    assert not cards(tg, 1)  # never a card to someone who may be a member
+    tg.member_error = lambda m: TelegramBadRequest(m, "Bad Request: PARTICIPANT_ID_INVALID")
+    tg.errors = [forbidden]
+    await inviter.step()
+    assert await db.pool.fetchval("SELECT state FROM users WHERE id = 1") == "blocked" and len(cards(tg, 2)) == 1
+
+
+async def test_admin_sees_the_subscribers(feed, make, db, tg, inviter):
+    for user in range(1, 13):
+        await subscribe(feed, make, user, R)
+    tg.members = {1}
+    await feed(make.text(12, "/stop"))
+    await db.set_name(2, "<b>منى & علي", "mona_1")
+    await db.pool.execute("UPDATE users SET name = NULL WHERE id = 3")
+    await feed(make.press(ADMIN, "a:users:all:0"))
+    view = tg.last_view()
+    assert ": 11 (صفحة 1 من 2)" in view.text.replace("</b>", "") and "a:users:all:1" in pressed(view)
+    await feed(make.press(ADMIN, "a:users:all:9"))  # a page that is gone
+    assert "صفحة 2 من 2" in tg.last_view().text
+    await feed(make.text(ADMIN, "/users @mona"))
+    view = tg.last_view().text
+    assert "&lt;b&gt;منى &amp; علي" in view and "@mona_1" in view and "برمجة" in view
+    await inviter.step()
+    assert await db.pool.fetchval("SELECT name FROM users WHERE id = 3") == "عضو 3"  # filled for old subscribers
+    await feed(make.press(ADMIN, "a:users:in:0"))
+    assert "</b>: 1\n" in tg.last_view().text and "عضو 1<" in tg.last_view().text
+    await feed(make.press(ADMIN, "a:users:gone:0"))
+    assert "موقّف الوظايف" in tg.last_view().text
+    before = len(tg.sent())
+    await feed(make.press(1, "a:users:all:0"), make.text(1, "/users"))
+    assert not any("tg://user" in t for t in tg.sent()[before:])
+    await feed(make.press(1, "set"))
+    assert "a:stats" not in pressed(tg.last_view())
+    await feed(make.press(ADMIN, "set"))
+    assert "a:stats" in pressed(tg.last_view())

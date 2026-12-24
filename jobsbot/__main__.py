@@ -14,6 +14,7 @@ from .config import Settings
 from .db import INSTANCE_LOCK, Database
 from .handlers import COMMANDS, build_router
 from .ingest import ingest_channel_post
+from .invite import Inviter
 from .polling import Poller
 from .sender import Sender
 from .taxonomy import Taxonomy
@@ -110,7 +111,8 @@ async def main() -> None:
         upkeep = asyncio.create_task(maintenance(bot, db, settings))
         reader = asyncio.create_task(WebReader(bot, db, settings, taxonomy, tell_admins).run())
         editor = asyncio.create_task(ChannelEditor(bot, db, settings, taxonomy, tell_admins).run())
-        everything = [stop_wait, lost_wait, polling, upkeep, reader, editor, *workers]
+        inviter = asyncio.create_task(Inviter(bot, db, settings, sender.limiter, tell_admins).run())
+        everything = [stop_wait, lost_wait, polling, upkeep, reader, editor, inviter, *workers]
         log.info("bot started")
         await tell_admins(bot, settings, "✅ البوت اشتغل.")
         try:

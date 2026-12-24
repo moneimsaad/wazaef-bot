@@ -7,8 +7,8 @@ import asyncpg
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, CopyMessage, EditMessageText, GetMe, GetUpdates, SendMessage
-from aiogram.types import Chat, Message, Update, User
+from aiogram.methods import AnswerCallbackQuery, CopyMessage, EditMessageText, GetChatMember, GetMe, GetUpdates, SendMessage
+from aiogram.types import Chat, ChatMemberLeft, ChatMemberMember, Message, Update, User
 
 from jobsbot.config import Settings
 from jobsbot.db import Database
@@ -32,6 +32,8 @@ class FakeTelegram(BaseSession):
     async def stream_content(self, *a, **k):
         yield b""
 
+    members = frozenset()  # who is in the channel
+    member_error = None
     live = False  # inline mode, as set in @BotFather
 
     async def make_request(self, bot, method, timeout=None):
@@ -40,6 +42,11 @@ class FakeTelegram(BaseSession):
             return [u for u in self.updates if method.offset is None or u.update_id >= method.offset]
         if isinstance(method, GetMe):
             return User(id=1, is_bot=True, first_name="B", username="TestBot", supports_inline_queries=self.live)
+        if isinstance(method, GetChatMember):
+            if self.member_error:
+                raise self.member_error(method)
+            person = User(id=method.user_id, is_bot=False, first_name=f"عضو {method.user_id}")
+            return (ChatMemberMember if method.user_id in self.members else ChatMemberLeft)(user=person)
         if self.errors and isinstance(method, (SendMessage, CopyMessage)):
             error = self.errors.pop(0)
             if error:

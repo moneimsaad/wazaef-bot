@@ -3,6 +3,7 @@
 Choosing goes sector -> domain -> specialty (-> branch). Menus hold no state:
 a button carries everything it needs, so old messages keep working.
 """
+from datetime import datetime, timezone
 from html import escape
 
 from aiogram.enums import ButtonStyle
@@ -13,7 +14,7 @@ from .config import Settings
 from .db import Database
 from .places import PLACES
 from .taxonomy import Node, Taxonomy, parent
-from .template import short_title
+from .template import day_of, parse, pay_of, short_title
 from .traits import EXPERIENCE
 from .traits import WORK as WORK_TYPES
 
@@ -25,6 +26,7 @@ SEARCH_TIP = "💡 أسرع طريقة: دوس «ابحث» أو اكتب شغل
 SEARCH = "🔍 ابحث عن شغلك..."
 
 LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "📝 إضافة تخصص", "⚙️ الإعدادات"
+TODAY, CV = "📋 ملخص اليوم", "🚀 قريبًا: قدّم بالـ CV"
 SAVED, APPLIED, PLACE = "⭐ المحفوظة", "📮 تقديماتي", "📍 المحافظة"
 WORK, EXP = "🕒 نوع الشغل", "📈 الخبرة"
 
@@ -35,6 +37,7 @@ HELP = (
     "3️⃣ عدّل اختياراتك في أي وقت من «تخصصاتي».\n\n"
     "<b>الأوامر</b>\n"
     "/latest أحدث الوظايف\n"
+    "/today ملخص وظايف اليوم\n"
     "/mine تخصصاتي\n"
     "/topics إضافة تخصص\n"
     "/saved الوظايف المحفوظة\n"
@@ -184,10 +187,12 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
     return "\n".join(lines), keyboard(
         [button("⚡ كمّل تفعيل حسابك", "setup", GREEN)] if user["setup"] is not None else [],
         [first],
+        [button(TODAY, "today")],
         [button(MINE, "mine"), button(ADD, "sec")],
         [button(SAVED, "saved"), button(APPLIED, "applied")],
         [button(PLACE, "pl"), button(EXP, "exp")],
         [button(WORK, "work"), button(SETTINGS, "set")],
+        [button(CV, "cv")],
         [button("❓ المساعدة", "help")],
     )
 
@@ -325,10 +330,56 @@ async def saved_screen(user_id: int, page: int, db: Database) -> View:
 
 async def applied_screen(user_id: int, page: int, db: Database) -> View:
     jobs = [(j["id"], f"{j['day']} • {short_title(j["body"])}") for j in await db.applied(user_id)]
-    return job_list(
+    text, markup = job_list(
         "<b>📮 تقديماتي</b>",
         "لسه مسجلتش أي تقديم. بعد ما تقدم على وظيفة، دوس «قدّمت» تحتها وهتلاقيها هنا بتاريخها.", jobs, page, "applied",
     )
+    return text, keyboard(*markup.inline_keyboard[:-1], [button(CV, "cv")], markup.inline_keyboard[-1])
+
+
+TODAY_PAGE = 10
+
+
+async def today_screen(user_id: int, arg: str, db: Database, taxonomy: Taxonomy) -> View:
+    """Today's jobs of one of the user's domains, in one message. arg: "", or "domain:page"."""
+    title = f"<b>📋 ملخص اليوم</b>\n🗓 {day_of(datetime.now(timezone.utc))}"
+    home_row = [button("🏠 الرئيسية", "home")]
+    domains = {t.split(".")[0] for t in await db.topics(user_id)}
+    mine = [key for key in taxonomy.by_key if key in domains]
+    if not mine:
+        return f"{title}\n\nاختار تخصصك الأول، وبعدها هتلاقي هنا وظايف اليوم فيه.", keyboard(
+            [button("🚀 اختار تخصصك", "sec", BLUE)], home_row)
+    domain, _, page = arg.partition(":")
+    if domain not in mine:
+        if len(mine) > 1:
+            counts = await db.today_counts(user_id)
+            mine.sort(key=lambda d: -counts.get(d, 0))
+            return f"{title}\n\nعايز ملخص أنهي مهنة؟", keyboard(
+                *grid([button(f"{taxonomy.by_key[d].short} ({counts.get(d, 0)})", f"today:{d}:0",
+                              BLUE if counts.get(d) else None) for d in mine]), home_row)
+        domain = mine[0]
+    jobs = await db.today_jobs(user_id, domain)
+    name = escape(taxonomy.by_key[domain].short)
+    other = [button("🔙 مهنة تانية", "today")] if len(mine) > 1 else []
+    if not jobs:
+        return (
+            f"{title}\n\n<b>{name}</b>: لسه مفيش وظايف النهارده تناسب اختياراتك. أول ما تنزل هتوصلك 🔔",
+            keyboard([button(LATEST, "latest", BLUE)], [*other, *home_row]),
+        )
+    pages = -(-len(jobs) // TODAY_PAGE)
+    page = min(int(page) if page.isdecimal() else 0, pages - 1)
+    start = page * TODAY_PAGE
+    lines, numbers = [], []
+    for i, job in enumerate(jobs[start:start + TODAY_PAGE], start + 1):
+        ad = parse(job["body"])
+        facts = " • ".join(f"{icon} {escape(fact[:60])}" for icon, fact in (("📍", ad.place), ("💰", pay_of(ad))) if fact)
+        lines.append(f"<b>{i}.</b> {escape(short_title(job['body'])[:90])}" + (f"\n{facts}" if facts else ""))
+        numbers.append(button(str(i), f"day:{job['id']}"))
+    nav = [button("السابق", f"today:{domain}:{page - 1}")] if page else []
+    nav += [button("التالي", f"today:{domain}:{page + 1}")] if page < pages - 1 else []
+    head = f"{title}\n💼 <b>{name}</b>: {jobs_count(len(jobs))}" + (f" (صفحة {page + 1} من {pages})" if pages > 1 else "")
+    return f"{head}\n\n" + "\n\n".join(lines) + "\n\n👇 دوس على رقم الوظيفة تفتح تفاصيلها ورابط التقديم.", keyboard(
+        *rows_of(numbers, 5), nav, [*other, *home_row])
 
 
 # ---- choosing ----

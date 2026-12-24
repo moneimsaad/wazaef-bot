@@ -49,7 +49,14 @@ UNSEEN = f"""FROM jobs j JOIN users u ON u.id = $1
                   WHERE jt.job_id = j.id)"""
 
 
+# Jobs posted today, Cairo time, that suit user $1: what they received already, and what they did not.
+TODAY = f"""FROM jobs j JOIN users u ON u.id = $1 JOIN job_topics jt ON jt.job_id = j.id
+    JOIN user_topics ut ON ut.user_id = u.id AND {MATCH}
+    WHERE j.status = 'published' AND {PLACE} AND {WORK}
+      AND j.posted_at >= date_trunc('day', now() AT TIME ZONE 'Africa/Cairo') AT TIME ZONE 'Africa/Cairo'"""
+
 INVITES_PER_DAY = 3
+AUDIENCE = "u.state = 'active' AND (b.kind IS NULL OR u.cv_notify_at IS NULL)"  # of broadcast b
 PEOPLE = {
     "all": "state = 'active'", "in": "state = 'active' AND in_channel", "out": "state = 'active' AND NOT in_channel",
     "gone": "state <> 'active'",
@@ -387,6 +394,26 @@ class Database:
 
     # ---- what users do with a job ----
 
+    async def today_counts(self, user_id: int) -> dict[str, int]:
+        """{domain of the user's choices: jobs of today}, without the domains that have none."""
+        return {r["domain"]: r["jobs"] for r in await self.pool.fetch(
+            f"SELECT split_part(ut.topic, '.', 1) AS domain, count(DISTINCT j.id) AS jobs {TODAY} GROUP BY 1", user_id)}
+
+    async def today_jobs(self, user_id: int, domain: str) -> list[asyncpg.Record]:
+        return await self.pool.fetch(
+            f"SELECT DISTINCT j.id, j.body, j.posted_at {TODAY} AND split_part(ut.topic, '.', 1) = $2"
+            " ORDER BY j.posted_at DESC, j.id DESC", user_id, domain
+        )
+
+    async def ask_for_cv(self, user_id: int) -> None:
+        await self.pool.execute(
+            "UPDATE users SET cv_notify_at = COALESCE(cv_notify_at, now()) WHERE id = $1", user_id)
+
+    async def cv_asked(self) -> tuple[int, int]:
+        """How many want to hear of the CV feature, and how many of them asked in the last day."""
+        return tuple(await self.pool.fetchrow(
+            """SELECT count(cv_notify_at), count(*) FILTER (WHERE cv_notify_at > now() - interval '1 day') FROM users"""))
+
     async def received_job(self, user_id: int, job_id: int) -> asyncpg.Record | None:
         """A job this user received, with what they did with it."""
         return await self.pool.fetchrow(
@@ -563,7 +590,7 @@ class Database:
                    FROM due WHERE d.user_id = due.user_id AND d.broadcast_id = due.broadcast_id
                    RETURNING d.user_id, d.broadcast_id, d.attempts
                )
-               SELECT t.*, b.from_chat_id, b.message_id FROM taken t JOIN broadcasts b ON b.id = t.broadcast_id""",
+               SELECT t.*, b.from_chat_id, b.message_id, b.kind FROM taken t JOIN broadcasts b ON b.id = t.broadcast_id""",
             float(LEASE_SECONDS),
         )
 
@@ -600,9 +627,10 @@ class Database:
 
     # ---- messages to everyone ----
 
-    async def draft_broadcast(self, chat_id: int, message_id: int) -> int:
+    async def draft_broadcast(self, chat_id: int, message_id: int, kind: str | None = None) -> int:
         return await self.pool.fetchval(
-            "INSERT INTO broadcasts (from_chat_id, message_id) VALUES ($1, $2) RETURNING id", chat_id, message_id
+            "INSERT INTO broadcasts (from_chat_id, message_id, kind) VALUES ($1, $2, $3) RETURNING id",
+            chat_id, message_id, kind
         )
 
     async def start_broadcast(self, broadcast_id: int) -> bool:
@@ -613,8 +641,8 @@ class Database:
             ):
                 return False
             await con.execute(
-                """INSERT INTO broadcast_deliveries (user_id, broadcast_id)
-                   SELECT id, $1 FROM users WHERE state = 'active'""", broadcast_id
+                f"""INSERT INTO broadcast_deliveries (user_id, broadcast_id)
+                    SELECT u.id, b.id FROM users u, broadcasts b WHERE b.id = $1 AND {AUDIENCE}""", broadcast_id
             )
             return True
 
@@ -625,7 +653,7 @@ class Database:
 
     async def broadcast(self, broadcast_id: int) -> asyncpg.Record | None:
         return await self.pool.fetchrow(
-            """SELECT b.id, b.status, (SELECT count(*) FROM users WHERE state = 'active') AS audience,
+            f"""SELECT b.id, b.status, (SELECT count(*) FROM users u WHERE {AUDIENCE}) AS audience,
                       count(d.user_id) AS total,
                       count(*) FILTER (WHERE d.status = 'sent') AS sent,
                       count(*) FILTER (WHERE d.status = 'failed') AS failed

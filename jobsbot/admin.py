@@ -15,6 +15,7 @@ from aiogram.types import (
     Message,
 )
 
+from . import cv
 from .check import report, run_checks
 from .config import Settings
 from .db import INVITES_PER_DAY, Database
@@ -71,7 +72,7 @@ async def stats_card(db: Database):
     )
     review = [button(f"🔎 مراجعة ({s['review']})", "a:review", BLUE)] if s["review"] else []
     return text, keyboard(review, [button("👥 المشتركين", "a:users:all:0"), button("📢 كارت القناة", "a:invite")],
-                          [button("🔗 لينكات الجروبات", "a:links:0")],
+                          [button("🔗 لينكات الجروبات", "a:links:0"), button("🚀 إعلان الـ CV", "a:cv")],
                           [button("📈 الطلب والمصادر", "a:growth"), button("🔄 تحديث", "a:stats")])
 
 
@@ -389,6 +390,20 @@ def build_admin_router() -> Router:
             text, markup = card(channel, 0, await db.jobs_today())
             await bot.send_message(query.from_user.id, text, reply_markup=markup, parse_mode="HTML",
                                    link_preview_options=LinkPreviewOptions(is_disabled=True))
+
+    @admin.callback_query(F.data == "a:cv")
+    async def cv_panel(query: CallbackQuery, bot: Bot, db: Database):
+        await ack(query)
+        await show(query, bot, *cv.admin_screen(*await db.cv_asked()))
+
+    @admin.callback_query(F.data == "a:cvsend")
+    async def cv_announce(query: CallbackQuery, bot: Bot, db: Database):
+        """Show the announcement; it goes out only after the usual broadcast confirmation."""
+        await ack(query)
+        admin_id = query.from_user.id
+        sent = await bot.send_message(admin_id, cv.TEXT, reply_markup=cv.buttons(False, home=False), parse_mode="HTML")
+        text, markup = await broadcast_card(await db.draft_broadcast(admin_id, sent.message_id, "cv"), db)
+        await bot.send_message(admin_id, text, reply_markup=markup, parse_mode="HTML")
 
     @admin.message(Command("review"))
     async def review(message: Message, db: Database, taxonomy: Taxonomy):

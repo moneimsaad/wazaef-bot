@@ -17,6 +17,7 @@ from aiogram.types import (
     ReplyKeyboardRemove,
 )
 
+from . import cv
 from . import screens as ui
 from . import setup
 from .admin import build_admin_router
@@ -32,6 +33,7 @@ log = logging.getLogger(__name__)
 COMMANDS = [
     BotCommand(command="start", description="الرئيسية"),
     BotCommand(command="latest", description="أحدث الوظايف"),
+    BotCommand(command="today", description="ملخص وظايف اليوم"),
     BotCommand(command="mine", description="تخصصاتي"),
     BotCommand(command="topics", description="إضافة تخصص"),
     BotCommand(command="saved", description="الوظايف المحفوظة"),
@@ -140,6 +142,15 @@ def build_router() -> Router:
     async def latest(message: Message, db: Database, settings: Settings):
         text, _ = await send_latest(message.from_user.id, db, settings)
         await message.answer(text, reply_markup=ui.keyboard([ui.button("🏠 الرئيسية", "home")]))
+
+    @user.message(Command("today"))
+    async def today(message: Message, db: Database, taxonomy: Taxonomy):
+        await reply(message, await ui.today_screen(message.from_user.id, "", db, taxonomy))
+
+    @user.message(F.document)
+    async def sent_cv(message: Message, db: Database):
+        """Most likely a CV: say that the feature is still to come. The file is not kept."""
+        await reply(message, cv.screen((await db.user(message.from_user.id))["cv_notify_at"] is not None))
 
     @user.message(Command("mine"))
     @user.message(F.text == ui.MINE)
@@ -282,6 +293,28 @@ def build_router() -> Router:
         text, queued = await send_latest(query.from_user.id, db, settings)
         await ack(query, text, alert=not queued)
 
+    @user.callback_query(F.data.in_({"cv:yes", "cv:yes:card"}))
+    async def cv_notify(query: CallbackQuery, db: Database):
+        uid = query.from_user.id
+        await db.user(uid)
+        await db.ask_for_cv(uid)
+        await ack(query, "تمام ✅ هنبعتلك هنا أول ما الميزة تشتغل.", alert=True)
+        await set_buttons(query, cv.buttons(True, home=query.data == "cv:yes"))
+
+    @user.callback_query(F.data.regexp(r"^day:\d{1,18}$"))
+    async def job_of_today(query: CallbackQuery, bot: Bot, db: Database, taxonomy: Taxonomy):
+        """Opened from the summary: a new message, so the summary stays."""
+        uid, job_id = query.from_user.id, int(query.data[4:])
+        await db.user(uid)
+        job = await db.public_job(job_id, uid)
+        if job is None:
+            await ack(query, "الوظيفة دي مش متاحة دلوقتي.", alert=True)
+            return
+        await ack(query)
+        done = await db.received_job(uid, job_id) or {"saved": False, "applied": False}
+        await send_job(bot, uid, job, taxonomy, done["saved"], done["applied"])
+        await db.mark_opened(uid, job_id)
+
     @user.callback_query(F.data == "new:mine")
     async def from_job(query: CallbackQuery, bot: Bot, db: Database, taxonomy: Taxonomy):
         """Pressed under a job: open a new message, so the job stays in the chat."""
@@ -370,6 +403,10 @@ def build_router() -> Router:
             view = await ui.saved_screen(uid, int(arg) if arg.isdecimal() else 0, db)
         elif action == "applied":
             view = await ui.applied_screen(uid, int(arg) if arg.isdecimal() else 0, db)
+        elif action == "today":
+            view = await ui.today_screen(uid, arg, db, taxonomy)
+        elif action == "cv":
+            view = cv.screen((await db.user(uid))["cv_notify_at"] is not None)
         elif action == "pl":
             if arg == "all" or arg in PLACES.names:
                 await db.set_places(uid, None if arg == "all" else arg)

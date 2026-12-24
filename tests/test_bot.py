@@ -1193,3 +1193,70 @@ async def test_facebook_groups_use_their_own_id(feed, make, db, tg):
     assert [tuple(r) for r in rows] == [(1, "01"), (2, "66"), (3, "65"), (4, "65"), (5, "facebook")]
     await feed(make.press(ADMIN, "a:top:0"))
     assert tg.last_view().text.split("\n")[2].startswith("<b>65</b>") and "a:top:1" in pressed(tg.last_view())
+
+
+async def test_summary_of_today(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1)
+    await feed(make.press(1, "w:f58"), make.press(1, "w:f59"), make.press(1, "home"))
+    assert "today" in pressed(tg.last_view())
+    await post("محاسب عام — 9,000 جنيه\n\nمدينة نصر\n\n📞 01012345678")
+    await post("محاسب <تكاليف>\n\nطنطا\n\n📞 01012345679")
+    await post("محامي عقود\n\n📞 01012345670")
+    await post("محاسب أمس\n\n📞 01012345671")
+    await db.pool.execute("UPDATE jobs SET posted_at = posted_at - interval '1 day' WHERE id = 4")
+    await feed(make.press(1, "today"))
+    assert pressed(tg.last_view())["today:f58:0"] == "محاسبة (2)" and pressed(tg.last_view())["today:f59:0"] == "محاماة (1)"
+    await feed(make.press(1, "today:f58:0"))
+    text = tg.last_view().text
+    assert "محاسبة" in text and "محاسب عام\n📍 مدينة نصر • 💰 9,000 جنيه" in text and "&lt;تكاليف&gt;" in text
+    assert "محامي" not in text and "أمس" not in text
+    await feed(make.press(1, "day:1"))
+    assert "رابط التقديم" in tg.last_view().text and "job:save:1" in pressed(tg.last_view())
+    await drain(db, sender)
+    assert sum("محاسب عام" in t and "رابط التقديم" in t for t in tg.sent(1)) == 1  # opened, so not sent again
+    await feed(make.press(1, "pl:gharbia"), make.press(1, "today:f58:9"))
+    assert "محاسب عام" not in tg.last_view().text and "تكاليف" in tg.last_view().text
+
+    await subscribe(feed, make, 2)
+    await feed(make.text(2, "/today"))
+    assert "اختار تخصصك" in tg.last_view().text
+    await feed(make.press(2, "w:f59"), make.text(2, "/today"))
+    assert "محامي عقود" in tg.last_view().text  # one domain opens at once
+    await feed(make.press(2, "x:f59:0"), make.press(2, "w:f49"), make.press(2, "today:f58:0"))
+    assert "لسه مفيش وظايف" in tg.last_view().text  # an old button of a domain that was removed
+
+
+async def test_long_summary_has_pages(feed, make, post, db, tg):
+    await subscribe(feed, make, 1)
+    await feed(make.press(1, "w:f58"))
+    for i in range(12):
+        await post(f"محاسب رقم {i}\n\n📞 010123456{i:02d}")
+    await feed(make.press(1, "today"))
+    assert "صفحة 1 من 2" in tg.last_view().text and "today:f58:1" in pressed(tg.last_view())
+    await feed(make.press(1, "today:f58:1"))
+    assert "<b>12.</b> محاسب رقم 0" in tg.last_view().text and "today:f58:0" in pressed(tg.last_view())
+
+
+async def test_cv_feature_is_announced(feed, make, db, sender, tg):
+    for user in (1, 2, 3):
+        await subscribe(feed, make, user, R)
+    await feed(make.press(1, "home"), make.press(1, "cv"))
+    assert "قريبًا" in tg.last_view().text and "cv:yes" in pressed(tg.last_view())
+    await feed(make.press(1, "cv:yes"), make.press(1, "cv:yes"))
+    assert await db.cv_asked() == (1, 1)
+    await feed(make.press(1, "applied"))
+    assert "cv" in pressed(tg.last_view())
+    await feed(make.press(2, "a:cvsend"))  # not an admin
+    assert await db.pool.fetchval("SELECT count(*) FROM broadcasts") == 0
+    await feed(make.press(ADMIN, "a:cv"), make.press(ADMIN, "a:cvsend"))
+    await db.pool.execute("DELETE FROM users WHERE id = $1", ADMIN)
+    source = tg.n - 1
+    assert "لـ <b>" in tg.last_view().text and not [c for c in tg.calls if isinstance(c, CopyMessage)]
+    await feed(make.press(ADMIN, "b:go:1"))
+    await db.pool.execute("UPDATE broadcast_deliveries SET status = 'cancelled' WHERE user_id = $1", ADMIN)
+    await drain(db, sender)
+    copies = [c for c in tg.calls if isinstance(c, CopyMessage)]
+    assert sorted(c.chat_id for c in copies) == [2, 3]  # 1 asked already
+    assert all(c.message_id == source and "cv:yes:card" in pressed(c) for c in copies)
+    await feed(make.press(2, "cv:yes:card"))
+    assert await db.cv_asked() == (2, 2)

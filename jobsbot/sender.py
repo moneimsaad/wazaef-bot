@@ -14,6 +14,7 @@ from aiogram.exceptions import (
 )
 from aiogram.types import LinkPreviewOptions
 
+from . import cv
 from .db import Database
 from .render import job_buttons, job_message
 from .taxonomy import Taxonomy
@@ -115,7 +116,8 @@ class Sender:
         )
 
     async def _send_broadcast(self, item) -> None:
-        await self.bot.copy_message(item["user_id"], item["from_chat_id"], item["message_id"])
+        markup = cv.buttons(False, home=False) if item["kind"] == "cv" else None  # a copy comes without its buttons
+        await self.bot.copy_message(item["user_id"], item["from_chat_id"], item["message_id"], reply_markup=markup)
 
     async def _unreachable(self, item, error: Exception) -> None:
         await self.db.mark_failed(item, str(error))

@@ -122,6 +122,13 @@ def _definite(name: str) -> str:
     return name
 
 
+def pay_of(ad: Ad) -> str:
+    """What the ad says about the pay, or nothing."""
+    if ad.extra and _PAY.search(normalize(ad.extra)):
+        return ad.extra
+    return ad.description.partition("الراتب: ")[2]
+
+
 def describe(ad: Ad, topics, places: list[str], taxonomy: Taxonomy) -> str:
     """One short line: "فرصة عمل في مجال المحاسبة في القاهرة. الراتب: 8,000 جنيه"."""
     if ad.description:
@@ -145,11 +152,16 @@ def describe(ad: Ad, topics, places: list[str], taxonomy: Taxonomy) -> str:
     return ". ".join(part for part in (line, extra) if part)
 
 
+def day_of(moment: datetime) -> str:
+    local = moment.astimezone(CAIRO)
+    return f"{local.day} {_MONTHS[local.month - 1]} {local.year}".translate(_ARABIC_DIGITS)
+
+
 def posted_on(moment: datetime) -> str:
     """٢٤ ديسمبر ٢٠٢٦ ؛ ١٢:٣٠م. The hour is an estimate, so it is given to the half hour."""
     local = moment.astimezone(CAIRO)
     clock = f"{local.hour % 12 or 12}:{local.minute // 30 * 30:02d}{'ص' if local.hour < 12 else 'م'}"
-    return f"{local.day} {_MONTHS[local.month - 1]} {local.year} ؛ {clock}".translate(_ARABIC_DIGITS)
+    return f"{day_of(moment)} ؛ {clock}".translate(_ARABIC_DIGITS)
 
 
 def whatsapp(contacts: list[str]) -> str | None:

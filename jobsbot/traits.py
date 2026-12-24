@@ -19,6 +19,11 @@ _NOT_NEEDED = re.compile(
     r"|حديثي?\s+(?:ال)?تخرج|no experience|without experience|entry.level|freshers?\b|fresh (?:grad|sales|agent)"
 )
 _PREFERRED = re.compile(r"(?:يفضل|يفضلو|يستحسن|preferred|preferably)\s+(?:\w+\s+){0,2}?(?:ال|ب)?(?:خبره|experience)")
+# "الراتب حسب الخبرة" is about the pay.
+_PAY_BY = re.compile(
+    r"(?:حسب|وفقا ل|طبقا ل|بناء علي)\s*(?:سنوات\s+|سنين\s+)?(?:ال)?خبر(?:ه|ات)"
+    r"|(?:based on|depend\w* on|according to)\s+(?:\w+\s+)?experience"
+)
 _NEEDED = re.compile(r"(?<!\w)[وب]?(?:ال)?خبر(?:ه|ات)(?!\w)|\bexperienced?\b|\bsenior\b")
 _PART = re.compile(r"\bpart.?time\b|بارت\s?تايم|دوام جزيي|نص(?:ف)? دوام|نص(?:ف)? يوم")
 _FULL = re.compile(r"\bfull.?time\b|فول\s?تايم|(?:دوام|وقت) كامل")
@@ -47,7 +52,7 @@ def find_years(text: str) -> int | None:
         return 0
     if "exp" not in traits:
         return None
-    text = _PREFERRED.sub(" ", normalize(strip_contacts(text)))
+    text = _PAY_BY.sub(" ", _PREFERRED.sub(" ", normalize(strip_contacts(text))))
     for word, number in _WORDS.items():
         text = re.sub(rf"(?<!\w){word}(?!\w)", str(number), text)
     found = [
@@ -63,7 +68,7 @@ def find_traits(text: str) -> list[str]:
     rest = _NOT_NEEDED.sub(" ", text)
     if rest != text:
         found.add("no_exp")  # "بخبرة أو بدون" is open to both
-    elif _NEEDED.search(_PREFERRED.sub(" ", text)):
+    elif _NEEDED.search(_PAY_BY.sub(" ", _PREFERRED.sub(" ", text))):
         found.add("exp")
     if _PART.search(text):
         found.add("part")

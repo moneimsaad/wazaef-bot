@@ -24,14 +24,14 @@ _PHONE = re.compile(
 _HOTLINE = re.compile(r"(?:الخط الساخن|خط ساخن|hotline)\D{0,15}(1\d{4})(?!\d)", re.IGNORECASE)
 
 _FURNITURE = re.compile(
-    r"\s*(?:لمزيد من الوظائف.*|وظيفتي \| وظايف مصر|(?:https?://)?t\.me/wazaef_egypt/?|نزل\s*:.*)\s*$", re.IGNORECASE
+    r"\s*(?:لمزيد من الوظائف.*|وظيفتي \| وظايف مصر|(?:https?://)?t\.me/wazaef_egypt/?|[⏳🕒]?\s*نزل\s*:.*|[🗓\ufe0f]*\s*تاريخ نشر الوظيف[ةه]\s*[/:].*)\s*$", re.IGNORECASE
 )
 _AGE = re.compile(
-    r"^\s*نزل\s*:\s*(?:(?:من|منذ|قبل)\s+)?(?:حوالي\s+)?(\d{1,3})?\s*"
+    r"^\W*نزل\s*:\s*(?:(?:من|منذ|قبل)\s+)?(?:حوالي\s+)?(\d{1,3})?\s*"
     r"(?:(دقيق|دقاي?ق)|(ساع)|(يوم|ايام|امبارح)|(اسبوع|اسابيع)|(شهر|شهور|اشهر))(\w*)", re.MULTILINE)
 _UNITS = [timedelta(minutes=1), timedelta(hours=1), timedelta(days=1), timedelta(days=7), timedelta(days=30)]
 # "🔗 https://..." now, "🔗 لينك الإعلان: https://..." in older posts.
-_AD_LINK = re.compile(r"(?:لينك الإعلان\s*:|🔗)\s*(https?://\S+)")
+_AD_LINK = re.compile(r"(?:لينك الإعلان\s*:|🔗(?:\s*رابط ال[إا]علان\s*[/:])?)\s*(https?://\S+)")
 # Links that are not a way to apply: the original post, and Facebook in general.
 _NOT_CONTACT = re.compile(r"facebook\.com|fb\.com|fb\.watch|t\.me/(?:wazaef_egypt|jopsegyptbot)", re.IGNORECASE)
 _OWN_HANDLES = {"@wazaef_egypt", "@jopsegyptbot"}
@@ -107,6 +107,12 @@ def since(age: timedelta) -> str:
 def ad_link(text: str) -> str | None:
     m = _AD_LINK.search(text)
     return m.group(1).rstrip("/") if m else None
+
+
+def valid_url(text: str) -> str | None:
+    """A link safe to put on a button: Telegram refuses the whole message over a malformed one."""
+    m = re.search(r"https?://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:/[A-Za-z0-9._~/?#@!$&*+,;=%:-]*)?(?=\s|$)", text)
+    return m[0] if m else None
 
 
 def broken_rule(text: str) -> bool:

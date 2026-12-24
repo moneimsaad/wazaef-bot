@@ -45,7 +45,7 @@ class Places:
         found.update(key for key, regex in self._strict if regex.search(text))
         if "القاهره الكبري" in text:
             found.update(("cairo", "giza", "qalyubia"))
-        if re.search(r"(?:شغل|عمل|العمل|تشتغل) من (?:ال)?(?:بيت|منزل)|عن بعد|\bremote\b|work from home", text):
+        if re.search(r"(?<!قريب )(?<!\w)من (?:ال)?(?:بيت|منزل)(?!\w)|عن بعد|\bremote\b|work from home", text):
             found.add(REMOTE)
         return [k for k in [*self.names, REMOTE] if k in found]
 

@@ -1,10 +1,11 @@
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from pathlib import Path
 
 import pytest
-from aiogram.methods import CopyMessage, SendMessage
+from aiogram.methods import CopyMessage, EditMessageText, SendMessage
 from aiogram.exceptions import (
     TelegramBadRequest, TelegramConflictError, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramUnauthorizedError,
 )
@@ -12,12 +13,14 @@ from aiogram.exceptions import (
 from aiogram.types import ForceReply, InlineKeyboardMarkup, ReplyKeyboardRemove
 
 from jobsbot import screens as ui
+from jobsbot.channel import ChannelEditor
 from jobsbot.check import run_checks
 from jobsbot.config import Settings
 from jobsbot.import_old import import_state
 from jobsbot.ingest import ingest_channel_post
 from jobsbot.polling import Poller
 from jobsbot.sender import Sender
+from jobsbot.template import posted_on
 from jobsbot.web import WebReader
 from tests.conftest import ADMIN, ANGULAR, CIVIL, FRONTEND, PROGRAMMING
 from tests.conftest import REACT as R
@@ -416,25 +419,98 @@ async def test_editing_from_a_job_keeps_the_job(feed, make, post, db, sender, tg
     await post("مطلوب React Developer\n📞 01012345678\n📩 واتساب: https://wa.me/201012345678", chat_id=-5, username="Jobs_EG")
     await drain(db, sender)
     job = tg.last_view()
-    assert "واتساب: https://wa.me/201012345678" in job.text and "📞 01012345678" in job.text
+    assert "رابط التقديم / https://wa.me/201012345678" in job.text and "📞 01012345678" in job.text
     urls = [b.url for row in job.reply_markup.inline_keyboard for b in row if b.url]
     assert urls[0] == "https://wa.me/201012345678" and urls[1].startswith("https://t.me/Jobs_EG/")
     await feed(make.press(1, "new:mine"))
     assert isinstance(tg.last_view(), SendMessage) and "تخصصاتي" in tg.last_view().text
 
 
-async def test_job_looks_like_the_channel(feed, make, db, sender, tg, taxonomy):
-    lines = ["مطلوب محاسب عام & مراجع", "شركة النور", "مدينة نصر", "📞 01012345678", "📩 واتساب: https://wa.me/201012345678",
-             "📧 ايميل: hr@acme.com", "🔗 لينك الإعلان: https://www.facebook.com/groups/1/posts/2"]
-    footer = ["لمزيد من الوظائف تابعنا على", "https://t.me/wazaef_egypt"]
+OLD_POST = """محاسب عام & مراجع — راتب 9,000 جنيه
+
+شركة النور
+
+مدينة نصر
+
+📞 01012345678
+
+📩 واتساب https://wa.me/201012345678
+
+📧 hr@acme.com
+
+🔗 https://facebook.com/groups/1/permalink/2/
+
+نزل: من ساعة
+
+لمزيد من الوظائف تابعنا على
+
+https://t.me/wazaef_egypt"""
+NEW_POST = """💼 <b>محاسب عام & مراجع</b>
+📋 فرصة عمل في مجال المحاسبة في القاهرة. الراتب: 9,000 جنيه
+
+🏢 شركة النور
+📍 مدينة نصر
+
+📞 01012345678
+📩 رابط التقديم / https://wa.me/201012345678
+📧 الإيميل / hr@acme.com
+
+🔗 رابط الإعلان / https://facebook.com/groups/1/permalink/2/
+
+⏳ نزل: منذ {}
+🗓 تاريخ نشر الوظيفة / {}
+
+لمزيد من الوظائف تابعنا على
+https://t.me/wazaef_egypt"""
+
+
+@pytest.fixture
+def channel():
+    return Settings(_env_file=None, bot_token="1:x", database_url="x", source_channels="@wazaef_egypt")
+
+
+async def test_one_layout_in_the_bot_and_the_channel(feed, make, db, sender, tg, bot, taxonomy, channel):
     await subscribe(feed, make, 1)
     await feed(make.press(1, "w:f58"))
-    await ingest_channel_post(
-        make.post("\n\n".join([*lines, "نزل: من ساعة", *footer]), chat_id=-5, username="wazaef_egypt").channel_post,
-        db, Settings(_env_file=None, bot_token="1:x", database_url="x", source_channels="@wazaef_egypt"), taxonomy)
-    await db.pool.execute("UPDATE jobs SET posted_at = posted_at - interval '2 hours'")  # sent two hours later
+    await ingest_channel_post(make.post(OLD_POST, chat_id=-5, username="wazaef_egypt").channel_post, db, channel, taxonomy)
+    await ingest_channel_post(make.post("إعلان عن القناة 01012345678", chat_id=-5, username="wazaef_egypt").channel_post, db, channel, taxonomy)
+    posted = await db.pool.fetchval("UPDATE jobs SET posted_at = posted_at - interval '2 hours' RETURNING posted_at")
+    date = posted_on(posted - timedelta(hours=1))
     await drain(db, sender)
-    assert unescape(tg.last_view().text) == "\n\n".join(["<b>محاسبة #1</b>", *lines, "نزل: منذ 3 ساعات", *footer])
+    job = tg.last_view()
+    assert unescape(job.text) == "<b>محاسبة #1</b>\n\n" + NEW_POST.format("3 ساعات", date)
+    urls = {b.text: b.url for row in job.reply_markup.inline_keyboard for b in row if b.url}
+    assert urls["📩 رابط التقديم"] == "https://wa.me/201012345678"
+    assert urls["🔗 رابط الإعلان"] == "https://facebook.com/groups/1/permalink/2"
+
+    editor = ChannelEditor(bot, db, channel, taxonomy, None)
+    assert await editor.step() and not await editor.step()  # once, and only the job post
+    edit = tg.calls[-1]
+    assert isinstance(edit, EditMessageText) and edit.chat_id == -5
+    assert unescape(edit.text) == NEW_POST.format("3 ساعات", date)
+    # The edited post, met again by a bot that lost its database: same ad, and not edited again.
+    await ingest_channel_post(make.post(re.sub("</?b>", "", unescape(edit.text)), chat_id=-5, username="wazaef_egypt").channel_post, db, channel, taxonomy)
+    assert await db.pool.fetchval("SELECT status FROM jobs ORDER BY id DESC LIMIT 1") == "duplicate"
+    assert not await editor.step()
+
+
+async def test_channel_editing_refused_or_off(make, db, tg, bot, taxonomy, channel, monkeypatch):
+    told = []
+
+    async def tell(_bot, _settings, text):
+        told.append(text)
+
+    async def refuse(*_, **__):
+        raise TelegramBadRequest(None, "Bad Request: message can't be edited")
+    for i in (1, 2):
+        await ingest_channel_post(make.post(OLD_POST.replace("/2/", f"/{i}/"), chat_id=-5, username="wazaef_egypt").channel_post, db, channel, taxonomy)
+    monkeypatch.setattr(type(bot), "edit_message_text", refuse)
+    editor = ChannelEditor(bot, db, channel, taxonomy, tell)
+    assert await editor.step() and await editor.step() and not await editor.step()
+    assert len(told) == 1 and "wazaef_egypt" in told[0]
+    off = channel.model_copy(update={"channel_format": False})
+    await ingest_channel_post(make.post(OLD_POST.replace("/2/", "/9/"), chat_id=-5, username="wazaef_egypt").channel_post, db, off, taxonomy)
+    assert not await editor.step()
 
 
 async def test_link_fingerprint_upgrade_matches_the_code(post, db):
@@ -677,7 +753,7 @@ async def test_saved_jobs(feed, make, post, db, sender, tg):
     await feed(make.press(1, "saved"))
     assert f"job:open:{job}" in pressed(tg.last_view())
     await feed(make.press(1, f"job:open:{job}"))
-    assert "hr@acme.com" in tg.last_view().text and pressed(tg.last_view())[f"job:save:{job}"] == "⭐ محفوظة"
+    assert "hr@acme.com" in tg.last_view().text and pressed(tg.last_view())[f"job:save:{job}"] == "✅ محفوظة"
     await feed(make.press(1, f"job:save:{job}"))
     assert await db.saved(1) == []
     await feed(make.text(2, "/start"), make.press(2, f"job:open:{job}"), make.press(2, f"job:save:{job}"))
@@ -695,7 +771,7 @@ async def test_applications_are_recorded(feed, make, post, db, sender, tg):
     assert "✅ قدّمت عليها" in [b.text for row in edited for b in row]
     await feed(make.press(1, f"job:save:{job}"))  # one button must not reset the other
     texts = [b.text for row in tg.calls[-1].reply_markup.inline_keyboard for b in row]
-    assert "✅ قدّمت عليها" in texts and "⭐ محفوظة" in texts
+    assert "✅ قدّمت عليها" in texts and "✅ محفوظة" in texts
     await db.pool.execute("UPDATE applications SET applied_at = '2026-03-04 23:30+00'")
     await feed(make.press(1, "applied"))
     assert pressed(tg.last_view())[f"job:open:{job}"].startswith("5/3 • مطلوب React")  # Cairo date

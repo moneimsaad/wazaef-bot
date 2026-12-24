@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -8,6 +9,7 @@ from .config import Settings
 from .db import Database, NewJob
 from .places import PLACES
 from .taxonomy import Taxonomy
+from .template import is_old_layout
 from .textnorm import ad_age, broken_rule, clean_body, extract_contacts, fingerprint, is_contact
 from .traits import find_traits, find_years
 
@@ -43,7 +45,9 @@ async def ingest(
     body = clean_body(post.text)
     contacts = extract_contacts(body)
     contacts += [u for u in dict.fromkeys(post.links) if u not in contacts and is_contact(u)]
-    topics = taxonomy.classify(body)
+    # Our own description line repeats the field and would vote for it.
+    said = re.sub(r"^📋 فرصة عمل.*$", "", body, flags=re.MULTILINE)
+    topics = taxonomy.classify(said)
     if not body or (not contacts and not topics and not manual):
         return "ignored"  # A promo or a greeting, not an ad.
     if broken_rule(body):
@@ -61,10 +65,13 @@ async def ingest(
         topics=topics,
         review_reason=reason,
         posted_at=post.date,
-        places=PLACES.find(body),
+        places=PLACES.find(said),
         traits=find_traits(body),
         min_years=find_years(body),
         ad_age=ad_age(post.text),
+        restyle=bool(
+            settings.channel_format and fresh and recent and post.username and is_old_layout(post.text, post.username)
+        ),
     )
     job_id, status = await db.add_job(job, settings.duplicate_window_days, queue=fresh and recent)
     log.info("job chat=%s message=%s id=%s status=%s", post.chat_id, post.message_id, job_id, status)

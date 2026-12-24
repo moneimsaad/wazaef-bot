@@ -8,6 +8,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import BotCommandScopeChat
 
 from .admin import ADMIN_COMMANDS
+from .channel import ChannelEditor
 from .check import report, run_checks
 from .config import Settings
 from .db import INSTANCE_LOCK, Database
@@ -108,7 +109,8 @@ async def main() -> None:
         workers = [asyncio.create_task(sender.run()) for _ in range(settings.send_workers)]
         upkeep = asyncio.create_task(maintenance(bot, db, settings))
         reader = asyncio.create_task(WebReader(bot, db, settings, taxonomy, tell_admins).run())
-        everything = [stop_wait, lost_wait, polling, upkeep, reader, *workers]
+        editor = asyncio.create_task(ChannelEditor(bot, db, settings, taxonomy, tell_admins).run())
+        everything = [stop_wait, lost_wait, polling, upkeep, reader, editor, *workers]
         log.info("bot started")
         await tell_admins(bot, settings, "✅ البوت اشتغل.")
         try:

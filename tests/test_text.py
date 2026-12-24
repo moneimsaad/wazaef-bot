@@ -5,7 +5,8 @@ import pytest
 from jobsbot.places import PLACES
 from jobsbot.traits import find_traits, find_years
 
-from jobsbot.render import job_message, whatsapp
+from jobsbot.render import job_message
+from jobsbot.template import apply_link, describe, layout, parse, posted_on, whatsapp
 from jobsbot.textnorm import ad_age, broken_rule, extract_contacts, fingerprint, since
 
 
@@ -110,7 +111,7 @@ def test_same_link_is_the_same_ad_in_both_formats():
 
 
 def test_long_job_fits_and_keeps_contact(taxonomy):
-    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None, 
+    job = {"body": "<&" * 4000 + " 01012345678", "contacts": ["01012345678"], "source_url": None, "topics": ["f9.s1.c1"], "places": [],
            "posted_at": datetime.now(timezone.utc) - timedelta(hours=2), "ad_age": timedelta()}
     text = job_message(job, taxonomy)
     assert "01012345678" in text and "…" in text
@@ -225,3 +226,40 @@ def test_age_in_words(minutes, words):
 ])
 def test_titles_from_the_channel(taxonomy, ad, label):
     assert label in {taxonomy.label(k) for k in taxonomy.classify(ad)}
+
+
+@pytest.mark.parametrize("utc, text", [
+    ((2026, 12, 24, 10, 47), "٢٤ ديسمبر ٢٠٢٦ ؛ ١٢:٣٠م"), ((2026, 12, 23, 22, 5), "٢٤ ديسمبر ٢٠٢٦ ؛ ١٢:٠٠ص"),
+    ((2026, 7, 1, 6, 0), "١ يوليو ٢٠٢٦ ؛ ٩:٠٠ص"),  # summer time
+])
+def test_posting_date(utc, text):
+    assert posted_on(datetime(*utc, tzinfo=timezone.utc)) == text
+
+
+@pytest.mark.parametrize("body, line", [
+    ("أفراد أمن — 10,000 جنيه (26 يوم)\n\nالتجمع", "فرصة عمل في مجال الأمن والحراسة في القاهرة. الراتب: 10,000 جنيه (26 يوم)"),
+    ("محاسب — مرتب 8000 جنيه", "فرصة عمل في مجال المحاسبة. الراتب: 8000 جنيه"),
+    ("محاسب", "فرصة عمل في مجال المحاسبة"), ("محاسب — بدون خبرة", "فرصة عمل في مجال المحاسبة. بدون خبرة"),
+    ("صيادلة — مرتبات مجزية", "فرصة عمل في مجال الصيدلة. مرتبات مجزية"), ("شيء غير معروف", ""),
+    ("مندوب مبيعات\n\nشركة الشروق\n\nالجيزة", "فرصة عمل في مجال المبيعات في الجيزة"),
+    ("كول سنتر عربي من البيت", "فرصة عمل في مجال خدمة العملاء والكول سنتر من البيت"),
+    ("محاسب\n📋 وصف كتبه الناشر", "وصف كتبه الناشر"),
+])
+def test_short_description(taxonomy, body, line):
+    assert describe(parse(body), sorted(taxonomy.classify(body)), PLACES.find(body), taxonomy) == line
+
+
+def test_long_ads_keep_their_text(taxonomy):
+    body = "مطلوب محاسب\nالمهام:\n- قيود يومية\n- إقفال شهري\n\n📝 المستندات المطلوبة: بطاقة\nللتواصل 01012345678"
+    text = layout(body, ["01012345678"], [], [], taxonomy, datetime.now(timezone.utc), timedelta())
+    assert body.split("\n", 1)[1] in text and "📞" not in text
+
+
+def test_apply_button_falls_back_to_the_form():
+    assert apply_link("محاسب\n📝 تقديم https://forms.gle/abc", []) == "https://forms.gle/abc"
+    assert apply_link("محاسب\n📝 تقديم https://bad_host/ab", []) is None and apply_link("محاسب\n📧 a@b.com", ["a@b.com"]) is None
+
+
+def test_pay_by_experience_does_not_ask_for_it():
+    assert find_years("مدير فرع — الراتب حسب الخبرة") is None and find_years("راتب مجزٍ وفقا للخبرة") is None
+    assert find_years("محاسب خبرة 3 سنوات — من 16,000 جنيه حسب الخبرة") == 3

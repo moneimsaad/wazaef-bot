@@ -13,6 +13,7 @@ from .config import Settings
 from .db import Database
 from .places import PLACES
 from .taxonomy import Node, Taxonomy, parent
+from .template import short_title
 from .traits import EXPERIENCE
 from .traits import WORK as WORK_TYPES
 
@@ -313,12 +314,8 @@ def job_list(title: str, empty: str, jobs: list, page: int, action: str) -> View
     return f"{title}\nعندك {jobs_count(len(jobs))}. دوس على أي واحدة تفتحها.", keyboard(*rows, nav, home_row)
 
 
-def job_title(job) -> str:
-    return job["body"].strip().split("\n")[0].strip()
-
-
 async def saved_screen(user_id: int, page: int, db: Database) -> View:
-    jobs = [(j["id"], f"💼 {job_title(j)}") for j in await db.saved(user_id)]
+    jobs = [(j["id"], f"💼 {short_title(j["body"])}") for j in await db.saved(user_id)]
     return job_list(
         "<b>⭐ الوظايف المحفوظة</b>",
         "لسه محفظتش حاجة. دوس «احفظها» تحت أي وظيفة عشان ترجعلها بعدين.", jobs, page, "saved",
@@ -326,7 +323,7 @@ async def saved_screen(user_id: int, page: int, db: Database) -> View:
 
 
 async def applied_screen(user_id: int, page: int, db: Database) -> View:
-    jobs = [(j["id"], f"{j['day']} • {job_title(j)}") for j in await db.applied(user_id)]
+    jobs = [(j["id"], f"{j['day']} • {short_title(j["body"])}") for j in await db.applied(user_id)]
     return job_list(
         "<b>📮 تقديماتي</b>",
         "لسه مسجلتش أي تقديم. بعد ما تقدم على وظيفة، دوس «قدّمت» تحتها وهتلاقيها هنا بتاريخها.", jobs, page, "applied",

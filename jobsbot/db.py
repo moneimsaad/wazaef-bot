@@ -31,7 +31,8 @@ SETTLED = "(u.setup IS NULL OR u.setup < 0 OR u.created_at < now() - interval '1
 QUIET_NOW = "extract(hour FROM now() AT TIME ZONE 'Africa/Cairo') NOT BETWEEN 8 AND 22"  # 23:00 to 08:00
 
 # What the message of job j needs. Each number is "domain number mine|other", for user {user}.
-CARD = """j.id AS job_id, j.body, j.contacts, j.source_url, j.posted_at, j.ad_age,
+CARD = """j.id AS job_id, j.body, j.contacts, j.source_url, j.posted_at, j.ad_age, j.places,
+    ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics,
     ARRAY(SELECT concat_ws(' ', n.domain, n.number, CASE WHEN EXISTS (
               SELECT 1 FROM user_topics WHERE user_id = {user} AND split_part(topic, '.', 1) = n.domain
           ) THEN 'mine' ELSE 'other' END)
@@ -62,6 +63,7 @@ class NewJob:
     traits: list[str]
     min_years: int | None
     ad_age: timedelta
+    restyle: bool = False
 
 
 class Database:
@@ -187,12 +189,12 @@ class Database:
                 status = "published"
             job_id = await con.fetchval(
                 """INSERT INTO jobs (source_chat_id, source_message_id, source_url, body, contacts, fingerprint,
-                                     status, review_reason, posted_at, places, traits, min_years, ad_age, published_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CASE WHEN $7 = 'published' THEN $9::timestamptz END)
+                                     status, review_reason, posted_at, places, traits, min_years, ad_age, restyle, published_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CASE WHEN $7 = 'published' THEN $9::timestamptz END)
                    ON CONFLICT (source_chat_id, source_message_id) DO NOTHING RETURNING id""",
                 job.chat_id, job.message_id, job.url, job.body, job.contacts, job.fingerprint,
                 status, job.review_reason, job.posted_at, job.places, job.traits, job.min_years,
-                job.ad_age,
+                job.ad_age, "waiting" if job.restyle else None,
             )
             if job_id is None:
                 return None, "seen"
@@ -380,6 +382,19 @@ class Database:
             """INSERT INTO web_cursor (chat_id, last_id) VALUES ($1, $2)
                ON CONFLICT (chat_id) DO UPDATE SET last_id = $2, read_at = now()""", chat_id, last_id
         )
+
+    async def next_restyle(self) -> asyncpg.Record | None:
+        """The oldest channel post still in the earlier layout. After two days it is left as it is."""
+        return await self.pool.fetchrow(
+            """SELECT j.id, j.source_chat_id, j.source_message_id, j.source_url, j.body, j.contacts, j.places,
+                      j.posted_at, j.ad_age,
+                      ARRAY(SELECT topic FROM job_topics WHERE job_id = j.id ORDER BY topic) AS topics
+               FROM jobs j WHERE j.restyle = 'waiting' AND j.posted_at > now() - interval '2 days'
+               ORDER BY j.id LIMIT 1"""
+        )
+
+    async def restyled(self, job_id: int, result: str) -> None:
+        await self.pool.execute("UPDATE jobs SET restyle = $2 WHERE id = $1", job_id, result)
 
     async def next_review(self) -> asyncpg.Record | None:
         return await self.pool.fetchrow("SELECT * FROM jobs WHERE status = 'review' ORDER BY id LIMIT 1")

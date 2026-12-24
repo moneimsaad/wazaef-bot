@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     job_ttl_days: int = Field(3, ge=1)
     duplicate_window_days: int = Field(14, ge=1)
     report_limit: int = Field(3, ge=1)  # reports that hold an ad until an admin looks
+    channel_format: bool = True  # edit new job posts of the channel into the current layout
     web_interval: int = Field(180, ge=60)  # seconds between reads of the public channel page
 
     @field_validator("admin_ids", mode="before")

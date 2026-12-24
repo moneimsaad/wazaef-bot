@@ -1146,18 +1146,18 @@ async def test_a_link_for_each_group(feed, make, db, tg):
     answer = make.text(ADMIN, " وظائف  القاهرة <1> ", reply_to_message={
         "message_id": 1, "date": 1, "chat": {"id": ADMIN, "type": "private"}, "text": asked.text})
     await feed(answer)
-    assert "t.me/TestBot?start=g1<" in tg.last_view().text and "وظائف القاهرة &lt;1&gt;" in tg.last_view().text
+    assert "t.me/TestBot?start=01<" in tg.last_view().text and "وظائف القاهرة &lt;1&gt;" in tg.last_view().text
     copy = [b.copy_text.text for row in tg.last_view().reply_markup.inline_keyboard for b in row if b.copy_text]
-    assert copy == ["https://t.me/TestBot?start=g1"]
+    assert copy == ["https://t.me/TestBot?start=01"]
     await feed(make.text(ADMIN, "/link وظائف القاهرة <1>"), make.text(ADMIN, "/link شغل اسكندرية"))
     assert len(await db.links()) == 2  # the same name gives the same link
 
     await feed(make.text(7, "/start"))  # already a subscriber before pressing the link
-    await feed(make.text(1, "/start g1"), make.text(2, "/start g1"), make.text(1, "/start g1"), make.text(1, "/start g1"),
-               make.text(7, "/start g1"), make.text(3, "/start"))
+    await feed(make.text(1, "/start 01"), make.text(2, "/start 1"), make.text(1, "/start 01"), make.text(1, "/start 01"),
+               make.text(7, "/start 01"), make.text(3, "/start"))
     await feed(make.press(1, "setup:later"), make.press(1, f"t:{R}"), make.text(2, "/stop"))
-    best = (await db.links())[0]
-    assert (best["code"], best["joined"], best["today"], best["active"], best["chose"], best["starts"]) == ("g1", 2, 2, 1, 1, 5)
+    best = (await db.links(best_first=True))[0]
+    assert (best["code"], best["joined"], best["today"], best["active"], best["chose"], best["starts"]) == ("01", 2, 2, 1, 1, 5)
     await feed(make.press(ADMIN, "a:users:all:0"))
     assert tg.last_view().text.count("جه من: وظائف القاهرة &lt;1&gt;") == 1
     await feed(make.press(ADMIN, "a:growth"))
@@ -1176,14 +1176,20 @@ async def test_facebook_groups_use_their_own_id(feed, make, db, tg):
     await feed(make.text(1, "/start 371828284953604"))  # posted before the bot knew the group
     await db.seed_links(GROUPS)
     await feed(make.press(ADMIN, "a:links:0"))
-    assert "<b>شغل ٦ اكتوبر</b>: 1 مشترك" in tg.last_view().text and "صفحة 1 من 7" in tg.last_view().text
+    assert "<b>01</b> • شغل ٦ اكتوبر: <b>1</b>" in tg.last_view().text and "صفحة 1 من 7" in tg.last_view().text
     first = (await db.links())[0]["id"]
     await feed(make.press(ADMIN, f"a:link:{first}"))
-    assert "?start=371828284953604<" in tg.last_view().text
+    assert "?start=01<" in tg.last_view().text
     await feed(make.press(ADMIN, f"a:unlink:{first}"))
     await db.seed_links(GROUPS)  # a restart does not bring back what was removed
     assert len(await db.links()) == 64
     await feed(make.text(ADMIN, "/link 66. جروب جديد ✅ - https://www.facebook.com/groups/77/?ref=share\nتاني - facebook.com/groups/My.Jobs/"))
     assert "اتسجل 2 جروب" in tg.last_view().text
     names = await db.link_names()
-    assert names["77"] == "جروب جديد" and names["my_jobs"] == "تاني"
+    assert names["66"] == "جروب جديد" and names["67"] == "تاني"
+    await feed(make.text(2, "/start 77"), make.text(3, "/start 65"), make.text(4, "/start 1883216605181156"),
+               make.text(5, "/start facebook"))
+    rows = await db.pool.fetch("SELECT id, source FROM users WHERE id < 10 ORDER BY id")
+    assert [tuple(r) for r in rows] == [(1, "01"), (2, "66"), (3, "65"), (4, "65"), (5, "facebook")]
+    await feed(make.press(ADMIN, "a:top:0"))
+    assert tg.last_view().text.split("\n")[2].startswith("<b>65</b>") and "a:top:1" in pressed(tg.last_view())

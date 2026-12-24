@@ -707,27 +707,41 @@ class Database:
 
     # ---- a link for each place the bot is posted in ----
 
-    async def add_link(self, name: str, code: str | None = None) -> int:
-        """The id of the link with this code, or this name when it has no code of its own. Made now if missing."""
-        if code is None and (known := await self.pool.fetchval(
-                "SELECT id FROM links WHERE lower(name) = lower($1) AND NOT hidden ORDER BY id LIMIT 1", name)):
-            return known
-        return await self.pool.fetchval(
-            """INSERT INTO links (id, code, name)
-               SELECT n, COALESCE($2, 'g' || n), $1 FROM (SELECT nextval('links_id_seq')::int AS n) next
-               ON CONFLICT (code) DO UPDATE SET name = excluded.name, hidden = false RETURNING id""", name, code
-        )
+    async def add_link(self, name: str, alias: str | None = None) -> int:
+        """The id of the link of this group (alias: its Facebook id), or of this name. Made now if missing."""
+        async with self.pool.acquire() as con, con.transaction():
+            await con.execute("LOCK TABLE links IN SHARE ROW EXCLUSIVE MODE")  # numbers stay without gaps
+            if alias:
+                known = await con.fetchval(
+                    "UPDATE links SET name = $2, hidden = false WHERE alias = $1 RETURNING id", alias, name)
+            else:
+                known = await con.fetchval(
+                    "SELECT id FROM links WHERE lower(name) = lower($1) AND NOT hidden ORDER BY id LIMIT 1", name)
+            if known:
+                return known
+            number = await con.fetchval("SELECT COALESCE(max(id), 0) + 1 FROM links")
+            code = f"{number:02d}"
+            await con.execute("INSERT INTO links (id, code, name, alias) VALUES ($1, $2, $3, $4)", number, code, name, alias)
+            await con.execute("UPDATE users SET source = $1 WHERE source = $2", code, alias)
+            return number
 
     async def seed_links(self, groups: list[tuple[str, str]]) -> None:
         """Groups that come with the bot. What the admin renamed or removed stays as it is."""
-        for name, code in groups:
-            if not await self.pool.fetchval("SELECT 1 FROM links WHERE code = $1", code):
-                await self.add_link(name, code)
+        for name, alias in groups:
+            if not await self.pool.fetchval("SELECT 1 FROM links WHERE alias = $1", alias):
+                await self.add_link(name, alias)
 
-    async def links(self, link_id: int | None = None) -> list[asyncpg.Record]:
-        """The links with what each one brought, best first."""
+    async def link_code(self, source: str) -> str:
+        """What to store for a link's ending: 01 for "01", "1" or the group's Facebook id."""
+        return await self.pool.fetchval(
+            "SELECT code FROM links WHERE code = $1 OR alias = $2 ORDER BY code = $1 DESC LIMIT 1",
+            source.zfill(2) if source.isdigit() else source, source,
+        ) or source
+
+    async def links(self, link_id: int | None = None, best_first: bool = False) -> list[asyncpg.Record]:
+        """The links by number, with what each one brought."""
         return await self.pool.fetch(
-            """SELECT l.id, l.code, l.name, l.starts, count(u.id) AS joined,
+            f"""SELECT l.id, l.code, l.name, l.starts, count(u.id) AS joined,
                       count(u.id) FILTER (WHERE u.created_at > now() - interval '1 day') AS today,
                       count(u.id) FILTER (WHERE u.created_at > now() - interval '7 days') AS week,
                       count(u.id) FILTER (WHERE u.state = 'active') AS active,
@@ -736,7 +750,7 @@ class Database:
                       to_char(l.created_at AT TIME ZONE 'Africa/Cairo', 'FMDD/FMMM/YYYY') AS day
                FROM links l LEFT JOIN users u ON u.source = l.code
                WHERE NOT l.hidden AND ($1::int IS NULL OR l.id = $1)
-               GROUP BY l.id ORDER BY joined DESC, l.id DESC""", link_id
+               GROUP BY l.id ORDER BY {'joined DESC,' if best_first else ''} l.id""", link_id
         )
 
     async def link_names(self) -> dict[str, str]:

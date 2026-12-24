@@ -113,6 +113,8 @@ def build_router() -> Router:
         uid, payload = message.from_user.id, command.args or ""
         shared = re.fullmatch(r"job_(\d{1,18})", payload)
         source = "share" if shared else payload.lower() if re.fullmatch(r"[\w-]{1,32}", payload, re.ASCII) else None
+        if source and not shared:
+            source = await db.link_code(source)
         await db.register(uid, source)
         if source:
             await db.count_start(source)

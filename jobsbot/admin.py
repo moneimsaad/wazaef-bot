@@ -80,24 +80,25 @@ ASK_NAME = "🔗 ابعت اسم الجروب ولينكه، زي:\nوظائف �
 LINKS_PAGE = 10
 
 
-async def links_card(page: int, db: Database):
-    links = await db.links()
+async def links_card(page: int, db: Database, best_first: bool = False):
+    links, here = await db.links(best_first=best_first), "top" if best_first else "links"
     pages = max(1, -(-len(links) // LINKS_PAGE))
     page = min(page, pages - 1)
     shown = links[page * LINKS_PAGE:(page + 1) * LINKS_PAGE]
-    lines = [f"{page * LINKS_PAGE + i}. <b>{escape(x['name'])}</b>: {x['joined']} مشترك (النهارده {x['today']})"
-             for i, x in enumerate(shown, 1)]
+    lines = [f"<b>{x['code']}</b> • {escape(x['name'])}: <b>{x['joined']}</b> (النهارده {x['today']})" for x in shown]
     text = f"<b>🔗 لينكات الجروبات</b>: {len(links)}" + (f" (صفحة {page + 1} من {pages})" if pages > 1 else "") + "\n\n" + (
         "\n".join(lines) or "اعمل لينك لكل جروب، وانشره في تعليقاتك هناك بس. اللي يدخل منه بيتسجل باسم الجروب."
     )
     pager = []
     if page:
-        pager.append(button("◀️ اللي قبل", f"a:links:{page - 1}"))
+        pager.append(button("◀️ اللي قبل", f"a:{here}:{page - 1}"))
     if page + 1 < pages:
-        pager.append(button("اللي بعد ▶️", f"a:links:{page + 1}"))
+        pager.append(button("اللي بعد ▶️", f"a:{here}:{page + 1}"))
     return text, keyboard(
-        [button("🆕 لينك جديد", "a:newlink", GREEN)], *grid([button(x["name"][:40], f"a:link:{x['id']}") for x in shown]),
-        pager, [button("🔙 الأرقام", "a:stats")],
+        [button("🆕 لينك جديد", "a:newlink", GREEN)], *grid([button(f"{x['code']} • {x['name'][:36]}", f"a:link:{x['id']}") for x in shown]),
+        pager,
+        [button("🔢 رتّب بالرقم", "a:links:0") if best_first else button("🏆 الأكتر مشتركين", "a:top:0"),
+         button("🔙 الأرقام", "a:stats")],
     )
 
 
@@ -107,7 +108,7 @@ async def link_card(link_id: int, bot: Bot, db: Database):
         return await links_card(0, db)
     x, url = found[0], f"https://t.me/{await bot_name(bot)}?start={found[0]['code']}"
     text = (
-        f"<b>🔗 {escape(x['name'])}</b>\n\n<code>{url}</code>\n\n"
+        f"<b>🔗 {x['code']} • {escape(x['name'])}</b>\n\n<code>{url}</code>\n\n"
         f"<b>مشتركين جداد: {x['joined']}</b>\n"
         f"آخر 24 ساعة: {x['today']}\n"
         f"آخر 7 أيام: {x['week']}\n\n"
@@ -359,14 +360,14 @@ def build_admin_router() -> Router:
             query.from_user.id, ASK_NAME, reply_markup=ForceReply(input_field_placeholder="مثلًا: وظائف القاهرة")
         )
 
-    @admin.callback_query(F.data.regexp(r"^a:(links|link|unlink):\d{1,8}$"))
+    @admin.callback_query(F.data.regexp(r"^a:(links|top|link|unlink):\d{1,8}$"))
     async def link_action(query: CallbackQuery, bot: Bot, db: Database):
         _, action, number = query.data.split(":")
         if action == "unlink":
             await db.hide_link(int(number))
         await ack(query, "اتشال من القايمة" if action == "unlink" else None)
         view = await link_card(int(number), bot, db) if action == "link" else await links_card(
-            int(number) if action == "links" else 0, db)
+            int(number) if action in ("links", "top") else 0, db, action == "top")
         await show(query, bot, *view)
 
     @admin.message(Command("invite"))

@@ -6,7 +6,7 @@ _GROUP = re.compile(r"(?:https?://)?(?:[\w-]+\.)?facebook\.com/groups/([A-Za-z0-
 
 
 def read_groups(text: str) -> list[tuple[str, str]]:
-    """[(name, code)]. The code is the group's id, so the link says where it belongs."""
+    """[(name, the group's id)]."""
     found = []
     for line in text.splitlines():
         if m := _GROUP.search(line):

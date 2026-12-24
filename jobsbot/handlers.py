@@ -114,6 +114,8 @@ def build_router() -> Router:
         shared = re.fullmatch(r"job_(\d{1,18})", payload)
         source = "share" if shared else payload.lower() if re.fullmatch(r"[\w-]{1,32}", payload, re.ASCII) else None
         await db.register(uid, source)
+        if source:
+            await db.count_start(source)
         if shared:
             # Opening a friend's link must not restart jobs the user paused.
             if (await db.user(uid))["state"] == "blocked":

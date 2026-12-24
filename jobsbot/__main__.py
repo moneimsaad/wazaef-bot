@@ -12,6 +12,7 @@ from .channel import ChannelEditor
 from .check import report, run_checks
 from .config import Settings
 from .db import INSTANCE_LOCK, Database
+from .groups import GROUPS
 from .handlers import COMMANDS, build_router
 from .ingest import ingest_channel_post
 from .invite import Inviter
@@ -76,6 +77,7 @@ async def main() -> None:
         lost = asyncio.Event()
         guard.add_termination_listener(lambda _: lost.set())
         await db.migrate()
+        await db.seed_links(GROUPS)
         if moved := await db.apply_merges(taxonomy):
             log.info("moved the choices of %s users to merged specialties", moved)
 

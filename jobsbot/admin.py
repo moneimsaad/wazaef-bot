@@ -4,24 +4,35 @@ from html import escape
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import BaseFilter, Command, CommandObject
-from aiogram.types import BotCommand, CallbackQuery, InlineKeyboardMarkup, LinkPreviewOptions, Message
+from aiogram.types import (
+    BotCommand,
+    CallbackQuery,
+    CopyTextButton,
+    ForceReply,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    Message,
+)
 
 from .check import report, run_checks
 from .config import Settings
 from .db import INVITES_PER_DAY, Database
+from .groups import read_groups
 from .ingest import Post, ingest
 from .invite import card, channel_of
 from .places import PLACES
 from .render import REPORT_REASONS, job_message
 from .screens import BLUE, GREEN, RED, button, grid, rows_of, keyboard
 from .taxonomy import Taxonomy
-from .telegram import ack, show
+from .telegram import ack, bot_name, show
 
 REASONS = {"no_topic": "التخصص مش واضح", "no_contact": "مفيش وسيلة تواصل", "rules": "ممكن يكون مخالف لقواعد النشر",
            "reports": "المشتركين بلّغوا عنه"}
 ADMIN_COMMANDS = [
     BotCommand(command="stats", description="أدمن: الأرقام"),
     BotCommand(command="users", description="أدمن: المشتركين"),
+    BotCommand(command="links", description="أدمن: لينك لكل جروب"),
     BotCommand(command="invite", description="أدمن: كارت الاشتراك في القناة"),
     BotCommand(command="review", description="أدمن: مراجعة الإعلانات"),
     BotCommand(command="post", description="أدمن: نشر إعلان"),
@@ -60,14 +71,64 @@ async def stats_card(db: Database):
     )
     review = [button(f"🔎 مراجعة ({s['review']})", "a:review", BLUE)] if s["review"] else []
     return text, keyboard(review, [button("👥 المشتركين", "a:users:all:0"), button("📢 كارت القناة", "a:invite")],
+                          [button("🔗 لينكات الجروبات", "a:links:0")],
                           [button("📈 الطلب والمصادر", "a:growth"), button("🔄 تحديث", "a:stats")])
+
+
+SHARED = "مشاركة وظيفة من مشترك"
+ASK_NAME = "🔗 ابعت اسم الجروب ولينكه، زي:\nوظائف القاهرة - https://www.facebook.com/groups/123/\n\nممكن كذا جروب، كل واحد في سطر. أو الاسم بس لو مش جروب فيسبوك."
+LINKS_PAGE = 10
+
+
+async def links_card(page: int, db: Database):
+    links = await db.links()
+    pages = max(1, -(-len(links) // LINKS_PAGE))
+    page = min(page, pages - 1)
+    shown = links[page * LINKS_PAGE:(page + 1) * LINKS_PAGE]
+    lines = [f"{page * LINKS_PAGE + i}. <b>{escape(x['name'])}</b>: {x['joined']} مشترك (النهارده {x['today']})"
+             for i, x in enumerate(shown, 1)]
+    text = f"<b>🔗 لينكات الجروبات</b>: {len(links)}" + (f" (صفحة {page + 1} من {pages})" if pages > 1 else "") + "\n\n" + (
+        "\n".join(lines) or "اعمل لينك لكل جروب، وانشره في تعليقاتك هناك بس. اللي يدخل منه بيتسجل باسم الجروب."
+    )
+    pager = []
+    if page:
+        pager.append(button("◀️ اللي قبل", f"a:links:{page - 1}"))
+    if page + 1 < pages:
+        pager.append(button("اللي بعد ▶️", f"a:links:{page + 1}"))
+    return text, keyboard(
+        [button("🆕 لينك جديد", "a:newlink", GREEN)], *grid([button(x["name"][:40], f"a:link:{x['id']}") for x in shown]),
+        pager, [button("🔙 الأرقام", "a:stats")],
+    )
+
+
+async def link_card(link_id: int, bot: Bot, db: Database):
+    found = await db.links(link_id)
+    if not found:
+        return await links_card(0, db)
+    x, url = found[0], f"https://t.me/{await bot_name(bot)}?start={found[0]['code']}"
+    text = (
+        f"<b>🔗 {escape(x['name'])}</b>\n\n<code>{url}</code>\n\n"
+        f"<b>مشتركين جداد: {x['joined']}</b>\n"
+        f"آخر 24 ساعة: {x['today']}\n"
+        f"آخر 7 أيام: {x['week']}\n\n"
+        f"اختاروا تخصص: {x['chose']}\n"
+        f"نشطين دلوقتي: {x['active']}\n"
+        f"في القناة: {x['inside']}\n"
+        f"مرات الضغط على «ابدأ»: {x['starts']}\n\n"
+        f"<i>اتعمل يوم {x['day']}. اللي كان مشترك قبل كده مبيتحسبش مشترك جديد.</i>"
+    )
+    return text, keyboard(
+        [InlineKeyboardButton(text="📋 انسخ اللينك", copy_text=CopyTextButton(text=url), style=BLUE)],
+        [button("🔄 تحديث", f"a:link:{x['id']}"), button("🗑 شيله", f"a:unlink:{x['id']}", RED)],
+        [button("🔙 اللينكات", "a:links:0")],
+    )
 
 
 PEOPLE_PAGE = 10
 PEOPLE_NAMES = {"all": "👥 الكل", "in": "📢 في القناة", "out": "🚫 مش في القناة", "gone": "⏸ وقفوا"}
 
 
-def person(user, taxonomy: Taxonomy) -> str:
+def person(user, taxonomy: Taxonomy, origins: dict[str, str]) -> str:
     """Two lines about one subscriber. The name opens their chat."""
     name = escape((user["name"] or "").strip() or f"مشترك {user['id']}")
     line = f'<b><a href="tg://user?id={user["id"]}">{name}</a></b>'
@@ -80,7 +141,8 @@ def person(user, taxonomy: Taxonomy) -> str:
     where = PLACES.label(user["places"][:3]) + (f" +{len(user['places']) - 3}" if len(user["places"]) > 3 else "")
     member = {True: "📢 في القناة", False: "🚫 مش في القناة", None: "❔ لسه متفحصش"}[user["in_channel"]]
     state = {"active": member, "stopped": "⏸ موقّف الوظايف", "blocked": "⛔ حظر البوت"}[user["state"]]
-    return f"{line}\n{state} • {fields or 'من غير تخصص'} • {where or 'كل المحافظات'} • من {user['day']}"
+    origin = f"\nجه من: {escape(origins.get(user['source'], user['source']))}" if user["source"] else ""
+    return f"{line}\n{state} • {fields or 'من غير تخصص'} • {where or 'كل المحافظات'} • من {user['day']}{origin}"
 
 
 async def people_card(which: str, page: int, db: Database, taxonomy: Taxonomy, text: str = ""):
@@ -89,7 +151,8 @@ async def people_card(which: str, page: int, db: Database, taxonomy: Taxonomy, t
     if page >= pages:  # the list got shorter since the button was made
         return await people_card(which, pages - 1, db, taxonomy, text)
     title = f"🔍 نتيجة «{escape(text[:40])}»" if text else PEOPLE_NAMES[which]
-    lines = [f"{page * PEOPLE_PAGE + i}. {person(u, taxonomy)}" for i, u in enumerate(users, 1)]
+    origins = {"share": SHARED, **await db.link_names()}
+    lines = [f"{page * PEOPLE_PAGE + i}. {person(u, taxonomy, origins)}" for i, u in enumerate(users, 1)]
     body = f"<b>{title}</b>: {total}" + (f" (صفحة {page + 1} من {pages})" if pages > 1 and not text else "")
     body += "\n\n" + ("\n\n".join(lines) or "مفيش حد هنا.")
     if text and total > len(users):
@@ -133,15 +196,15 @@ async def growth_card(db: Database, taxonomy: Taxonomy):
         f"• {taxonomy.by_key[r['domain']].name}: {r['users']} مشترك، {r['jobs']} وظيفة"
         for r in await db.demand() if r["domain"] in taxonomy.by_key
     ]
-    names = {None: "دخلوا مباشرة", "share": "مشاركة وظيفة من مشترك"}
+    names = {None: "دخلوا مباشرة", "share": SHARED, **await db.link_names()}
     sources = [f"• {escape(names.get(r['source'], r['source']))}: {r['users']}" for r in await db.sources()]
     text = (
         "<b>📈 الطلب والمصادر</b>\n\n"
         "<b>أكتر المجالات طلبًا</b> (والوظايف آخر 7 أيام)\n" + ("\n".join(demand) or "لسه مفيش") +
         "\n\n<b>المشتركين الجداد جم منين</b> (آخر 30 يوم)\n" + ("\n".join(sources) or "لسه مفيش") +
-        "\n\n<i>عشان تقيس إعلان، حط اسمه بالإنجليزي في آخر لينك البوت، زي ‎?start=facebook</i>"
+        "\n\n<i>عشان تقيس إعلان، اعمله لينك من «لينكات الجروبات»</i>"
     )
-    return text, keyboard([button("🔙 الأرقام", "a:stats")])
+    return text, keyboard([button("🔗 لينكات الجروبات", "a:links:0")], [button("🔙 الأرقام", "a:stats")])
 
 
 async def broadcast_card(broadcast_id: int, db: Database):
@@ -263,6 +326,48 @@ def build_admin_router() -> Router:
         _, _, which, page = query.data.split(":")
         await ack(query)
         await show(query, bot, *await people_card(which, int(page), db, taxonomy))
+
+    async def new_link(message: Message, bot: Bot, db: Database, name: str) -> None:
+        if groups := read_groups(name):
+            ids = [await db.add_link(*group) for group in groups]
+            if len(ids) > 1:
+                text, markup = await links_card(0, db)
+                await message.answer(f"✅ اتسجل {len(ids)} جروب.\n\n{text}", reply_markup=markup, parse_mode="HTML")
+                return
+        else:
+            ids = [await db.add_link(" ".join(name.split())[:60])]
+        text, markup = await link_card(ids[0], bot, db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+    @admin.message(Command("links", "link"))
+    async def links(message: Message, command: CommandObject, bot: Bot, db: Database):
+        if command.args and command.args.strip():
+            await new_link(message, bot, db, command.args)
+            return
+        text, markup = await links_card(0, db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+    @admin.message(F.reply_to_message.text == ASK_NAME, F.text, ~F.text.startswith("/"))
+    async def link_name(message: Message, bot: Bot, db: Database):
+        if message.text.strip():
+            await new_link(message, bot, db, message.text)
+
+    @admin.callback_query(F.data == "a:newlink")
+    async def ask_link(query: CallbackQuery, bot: Bot):
+        await ack(query)
+        await bot.send_message(
+            query.from_user.id, ASK_NAME, reply_markup=ForceReply(input_field_placeholder="مثلًا: وظائف القاهرة")
+        )
+
+    @admin.callback_query(F.data.regexp(r"^a:(links|link|unlink):\d{1,8}$"))
+    async def link_action(query: CallbackQuery, bot: Bot, db: Database):
+        _, action, number = query.data.split(":")
+        if action == "unlink":
+            await db.hide_link(int(number))
+        await ack(query, "اتشال من القايمة" if action == "unlink" else None)
+        view = await link_card(int(number), bot, db) if action == "link" else await links_card(
+            int(number) if action == "links" else 0, db)
+        await show(query, bot, *view)
 
     @admin.message(Command("invite"))
     async def invite(message: Message, db: Database, settings: Settings):

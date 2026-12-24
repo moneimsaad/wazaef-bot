@@ -18,6 +18,7 @@ from jobsbot.check import run_checks
 from jobsbot.config import Settings
 from jobsbot import db as database
 from jobsbot.invite import CannotCheck, Inviter
+from jobsbot.groups import GROUPS
 from jobsbot.import_old import import_state
 from jobsbot.ingest import ingest_channel_post
 from jobsbot.polling import Poller
@@ -1136,3 +1137,53 @@ async def test_admin_sees_the_subscribers(feed, make, db, tg, inviter):
     assert "a:stats" not in pressed(tg.last_view())
     await feed(make.press(ADMIN, "set"))
     assert "a:stats" in pressed(tg.last_view())
+
+
+async def test_a_link_for_each_group(feed, make, db, tg):
+    await feed(make.press(ADMIN, "a:newlink"))
+    asked = tg.last_view()
+    assert isinstance(asked.reply_markup, ForceReply)
+    answer = make.text(ADMIN, " وظائف  القاهرة <1> ", reply_to_message={
+        "message_id": 1, "date": 1, "chat": {"id": ADMIN, "type": "private"}, "text": asked.text})
+    await feed(answer)
+    assert "t.me/TestBot?start=g1<" in tg.last_view().text and "وظائف القاهرة &lt;1&gt;" in tg.last_view().text
+    copy = [b.copy_text.text for row in tg.last_view().reply_markup.inline_keyboard for b in row if b.copy_text]
+    assert copy == ["https://t.me/TestBot?start=g1"]
+    await feed(make.text(ADMIN, "/link وظائف القاهرة <1>"), make.text(ADMIN, "/link شغل اسكندرية"))
+    assert len(await db.links()) == 2  # the same name gives the same link
+
+    await feed(make.text(7, "/start"))  # already a subscriber before pressing the link
+    await feed(make.text(1, "/start g1"), make.text(2, "/start g1"), make.text(1, "/start g1"), make.text(1, "/start g1"),
+               make.text(7, "/start g1"), make.text(3, "/start"))
+    await feed(make.press(1, "setup:later"), make.press(1, f"t:{R}"), make.text(2, "/stop"))
+    best = (await db.links())[0]
+    assert (best["code"], best["joined"], best["today"], best["active"], best["chose"], best["starts"]) == ("g1", 2, 2, 1, 1, 5)
+    await feed(make.press(ADMIN, "a:users:all:0"))
+    assert tg.last_view().text.count("جه من: وظائف القاهرة &lt;1&gt;") == 1
+    await feed(make.press(ADMIN, "a:growth"))
+    assert "وظائف القاهرة &lt;1&gt;: 2" in tg.last_view().text
+
+    await feed(make.press(1, "a:unlink:1"), make.text(1, "/link x"))  # not an admin
+    assert len(await db.links()) == 2
+    await feed(make.press(ADMIN, "a:unlink:1"))
+    assert "القاهرة" not in tg.last_view().text and "شغل اسكندرية" in tg.last_view().text
+    await feed(make.press(ADMIN, "a:link:1"), make.press(ADMIN, "a:users:all:0"))
+    assert "جه من: وظائف القاهرة" in tg.last_view().text  # his origin is still known
+
+
+async def test_facebook_groups_use_their_own_id(feed, make, db, tg):
+    assert len(GROUPS) == len({code for _, code in GROUPS}) == 65
+    await feed(make.text(1, "/start 371828284953604"))  # posted before the bot knew the group
+    await db.seed_links(GROUPS)
+    await feed(make.press(ADMIN, "a:links:0"))
+    assert "<b>شغل ٦ اكتوبر</b>: 1 مشترك" in tg.last_view().text and "صفحة 1 من 7" in tg.last_view().text
+    first = (await db.links())[0]["id"]
+    await feed(make.press(ADMIN, f"a:link:{first}"))
+    assert "?start=371828284953604<" in tg.last_view().text
+    await feed(make.press(ADMIN, f"a:unlink:{first}"))
+    await db.seed_links(GROUPS)  # a restart does not bring back what was removed
+    assert len(await db.links()) == 64
+    await feed(make.text(ADMIN, "/link 66. جروب جديد ✅ - https://www.facebook.com/groups/77/?ref=share\nتاني - facebook.com/groups/My.Jobs/"))
+    assert "اتسجل 2 جروب" in tg.last_view().text
+    names = await db.link_names()
+    assert names["77"] == "جروب جديد" and names["my_jobs"] == "تاني"

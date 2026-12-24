@@ -231,7 +231,7 @@ class Database:
             args = [text]
         total = await self.pool.fetchval(f"SELECT count(*) FROM users WHERE {where}", *args)
         rows = await self.pool.fetch(
-            f"""SELECT id, name, username, state, in_channel, places, setup,
+            f"""SELECT id, name, username, state, in_channel, places, setup, source,
                        to_char(created_at AT TIME ZONE 'Africa/Cairo', 'FMDD/FMMM/YYYY') AS day,
                        ARRAY(SELECT topic FROM user_topics WHERE user_id = users.id ORDER BY topic) AS topics
                 FROM users WHERE {where} ORDER BY created_at DESC, id DESC LIMIT {size} OFFSET {page * size}""", *args
@@ -704,3 +704,46 @@ class Database:
             """SELECT source, count(*) AS users FROM users WHERE created_at > now() - interval '30 days'
                GROUP BY source ORDER BY users DESC, source LIMIT $1""", limit
         )
+
+    # ---- a link for each place the bot is posted in ----
+
+    async def add_link(self, name: str, code: str | None = None) -> int:
+        """The id of the link with this code, or this name when it has no code of its own. Made now if missing."""
+        if code is None and (known := await self.pool.fetchval(
+                "SELECT id FROM links WHERE lower(name) = lower($1) AND NOT hidden ORDER BY id LIMIT 1", name)):
+            return known
+        return await self.pool.fetchval(
+            """INSERT INTO links (id, code, name)
+               SELECT n, COALESCE($2, 'g' || n), $1 FROM (SELECT nextval('links_id_seq')::int AS n) next
+               ON CONFLICT (code) DO UPDATE SET name = excluded.name, hidden = false RETURNING id""", name, code
+        )
+
+    async def seed_links(self, groups: list[tuple[str, str]]) -> None:
+        """Groups that come with the bot. What the admin renamed or removed stays as it is."""
+        for name, code in groups:
+            if not await self.pool.fetchval("SELECT 1 FROM links WHERE code = $1", code):
+                await self.add_link(name, code)
+
+    async def links(self, link_id: int | None = None) -> list[asyncpg.Record]:
+        """The links with what each one brought, best first."""
+        return await self.pool.fetch(
+            """SELECT l.id, l.code, l.name, l.starts, count(u.id) AS joined,
+                      count(u.id) FILTER (WHERE u.created_at > now() - interval '1 day') AS today,
+                      count(u.id) FILTER (WHERE u.created_at > now() - interval '7 days') AS week,
+                      count(u.id) FILTER (WHERE u.state = 'active') AS active,
+                      count(u.id) FILTER (WHERE EXISTS (SELECT 1 FROM user_topics WHERE user_id = u.id)) AS chose,
+                      count(u.id) FILTER (WHERE u.in_channel) AS inside,
+                      to_char(l.created_at AT TIME ZONE 'Africa/Cairo', 'FMDD/FMMM/YYYY') AS day
+               FROM links l LEFT JOIN users u ON u.source = l.code
+               WHERE NOT l.hidden AND ($1::int IS NULL OR l.id = $1)
+               GROUP BY l.id ORDER BY joined DESC, l.id DESC""", link_id
+        )
+
+    async def link_names(self) -> dict[str, str]:
+        return {r["code"]: r["name"] for r in await self.pool.fetch("SELECT code, name FROM links")}
+
+    async def count_start(self, code: str) -> None:
+        await self.pool.execute("UPDATE links SET starts = starts + 1 WHERE code = $1", code)
+
+    async def hide_link(self, link_id: int) -> None:
+        await self.pool.execute("UPDATE links SET hidden = true WHERE id = $1", link_id)

@@ -2,7 +2,7 @@
 from html import escape
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import BaseFilter, Command, CommandObject
 from aiogram.types import (
     BotCommand,
@@ -72,7 +72,7 @@ async def stats_card(db: Database):
     )
     review = [button(f"🔎 مراجعة ({s['review']})", "a:review", BLUE)] if s["review"] else []
     return text, keyboard(review, [button("👥 المشتركين", "a:users:all:0"), button("📢 كارت القناة", "a:invite")],
-                          [button("🔗 لينكات الجروبات", "a:links:0"), button("🚀 إعلان الـ CV", "a:cv")],
+                          [button("🔗 لينكات الجروبات", "a:links:0"), button("🔥 إعلان الـ CV", "a:cv")],
                           [button("📈 الطلب والمصادر", "a:growth"), button("🔄 تحديث", "a:stats")])
 
 
@@ -394,16 +394,40 @@ def build_admin_router() -> Router:
     @admin.callback_query(F.data == "a:cv")
     async def cv_panel(query: CallbackQuery, bot: Bot, db: Database):
         await ack(query)
-        await show(query, bot, *cv.admin_screen(*await db.cv_asked()))
+        await show(query, bot, *cv.admin_screen(*await db.cv_asked(), await bot_name(bot)))
 
     @admin.callback_query(F.data == "a:cvsend")
     async def cv_announce(query: CallbackQuery, bot: Bot, db: Database):
         """Show the announcement; it goes out only after the usual broadcast confirmation."""
         await ack(query)
         admin_id = query.from_user.id
-        sent = await bot.send_message(admin_id, cv.TEXT, reply_markup=cv.buttons(False, home=False), parse_mode="HTML")
+        sent = await cv.send_poster(bot, admin_id, cv.TEXT, cv.buttons(False, await bot_name(bot), home=False))
         text, markup = await broadcast_card(await db.draft_broadcast(admin_id, sent.message_id, "cv"), db)
         await bot.send_message(admin_id, text, reply_markup=markup, parse_mode="HTML")
+
+    @admin.callback_query(F.data.in_({"a:cvpost", "a:cvpost:go"}))
+    async def cv_post(query: CallbackQuery, bot: Bot, settings: Settings):
+        """The announcement in the channel: shown first, then posted when confirmed."""
+        channel, username = channel_of(settings), await bot_name(bot)
+        if not channel or not username:
+            await ack(query, "مفيش قناة عامة في SOURCE_CHANNELS.", alert=True)
+            return
+        await ack(query)
+        back = [button("🔙 إعلان الـ CV", "a:cv")]
+        if query.data == "a:cvpost":
+            await cv.send_poster(bot, query.from_user.id, cv.CHANNEL_TEXT, cv.channel_buttons(username))
+            await bot.send_message(
+                query.from_user.id, f"ده شكل البوست. أنشره في @{channel}؟",
+                reply_markup=keyboard([button("✅ انشر في القناة", "a:cvpost:go", GREEN)], back),
+            )
+            return
+        await show(query, bot, "⏳ بينشر...")  # takes the button away, so a double tap posts once
+        try:
+            post = await cv.send_poster(bot, f"@{channel}", cv.CHANNEL_TEXT, cv.channel_buttons(username))
+        except (TelegramBadRequest, TelegramForbiddenError):
+            await show(query, bot, "❌ مقدرتش أنشر. اتأكد إن البوت أدمن في القناة وليه صلاحية النشر.", keyboard(back))
+            return
+        await show(query, bot, f"✅ اتنشر: https://t.me/{channel}/{post.message_id}", keyboard(back))
 
     @admin.message(Command("review"))
     async def review(message: Message, db: Database, taxonomy: Taxonomy):

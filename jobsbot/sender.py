@@ -116,7 +116,7 @@ class Sender:
         )
 
     async def _send_broadcast(self, item) -> None:
-        markup = cv.buttons(False, home=False) if item["kind"] == "cv" else None  # a copy comes without its buttons
+        markup = cv.buttons(False, await bot_name(self.bot), home=False) if item["kind"] == "cv" else None  # a copy comes without its buttons
         await self.bot.copy_message(item["user_id"], item["from_chat_id"], item["message_id"], reply_markup=markup)
 
     async def _unreachable(self, item, error: Exception) -> None:

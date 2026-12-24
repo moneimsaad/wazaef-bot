@@ -5,7 +5,7 @@ from html import unescape
 from pathlib import Path
 
 import pytest
-from aiogram.methods import CopyMessage, DeleteMessage, EditMessageText, SendMessage
+from aiogram.methods import CopyMessage, DeleteMessage, EditMessageText, SendMessage, SendPhoto
 from aiogram.exceptions import (
     TelegramBadRequest, TelegramConflictError, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramUnauthorizedError,
 )
@@ -1251,6 +1251,7 @@ async def test_cv_feature_is_announced(feed, make, db, sender, tg):
     await feed(make.press(ADMIN, "a:cv"), make.press(ADMIN, "a:cvsend"))
     await db.pool.execute("DELETE FROM users WHERE id = $1", ADMIN)
     source = tg.n - 1
+    assert isinstance(tg.calls[-2], SendPhoto) and len(tg.calls[-2].caption) < 1024
     assert "لـ <b>" in tg.last_view().text and not [c for c in tg.calls if isinstance(c, CopyMessage)]
     await feed(make.press(ADMIN, "b:go:1"))
     await db.pool.execute("UPDATE broadcast_deliveries SET status = 'cancelled' WHERE user_id = $1", ADMIN)
@@ -1260,3 +1261,26 @@ async def test_cv_feature_is_announced(feed, make, db, sender, tg):
     assert all(c.message_id == source and "cv:yes:card" in pressed(c) for c in copies)
     await feed(make.press(2, "cv:yes:card"))
     assert await db.cv_asked() == (2, 2)
+
+
+async def test_cv_ad_link_and_channel_post(feed, make, db, tg, settings, taxonomy):
+    await db.seed_links(GROUPS)
+    await feed(make.text(1, "/start cv"), make.text(2, "/start cv-01"), make.text(3, "/start cv-02 "))
+    posters = [c for c in tg.calls if isinstance(c, SendPhoto)]
+    assert [c.chat_id for c in posters] == [1, 2, 3] and all("cv:yes" in pressed(c) for c in posters)
+    rows = await db.pool.fetch("SELECT source FROM users ORDER BY id")
+    assert [r["source"] for r in rows] == ["cv", "01", "02"]
+    await feed(make.press(1, "home"))
+    assert "إحنا نقدّملك" not in tg.last_view().text  # a new user first chooses a profession
+
+    await feed(make.press(1, "a:cvpost:go"), make.press(ADMIN, "a:cvpost"))
+    posters = [c for c in tg.calls if isinstance(c, SendPhoto)][3:]
+    assert [c.chat_id for c in posters] == [ADMIN]  # a preview only
+    await feed(make.press(ADMIN, "a:cvpost:go"))
+    post = [c for c in tg.calls if isinstance(c, SendPhoto)][-1]
+    assert post.chat_id == "@jobs_eg" and "https://t.me/jobs_eg/" in tg.last_view().text
+    assert post.reply_markup.inline_keyboard[0][0].url.endswith("?start=cv")
+    # Read back from the channel's page, it is not taken for a job.
+    text = re.sub("<[^>]+>", "", post.caption)
+    await ingest_channel_post(make.post(text, chat_id=-5, username="jobs_eg").channel_post, db, settings, taxonomy)
+    assert await db.pool.fetchval("SELECT count(*) FROM jobs") == 0

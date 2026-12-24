@@ -1,36 +1,65 @@
 """Announces a coming feature: sending a subscriber's CV to companies. Nothing is collected yet."""
-from aiogram.types import InlineKeyboardMarkup
+from pathlib import Path
+from urllib.parse import quote
+
+from aiogram import Bot
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from .screens import BLUE, GREEN, View, button, keyboard
 
-TEXT = (
-    "🚀 <b>قريبًا: الـ CV بتاعك يوصل للشركات من هنا</b>\n\n"
-    "1️⃣ ترفع الـ CV مرة واحدة وتحدد مهنتك.\n"
-    "2️⃣ نبعته للشركات اللي بتطلب مهنتك، على الواتساب والإيميل.\n"
-    "3️⃣ ننسّق معاهم ميعاد الإنترفيو، ونبلّغك بيه هنا.\n\n"
-    "دوس «بلّغني» وهنبعتلك أول ما الميزة تشتغل 👇\n\n"
+POSTER = Path(__file__).with_name("cv.jpg")
+ENOUGH = 50  # the number of people waiting is shown once it says something
+
+HOOK = "متقدّمش تاني... إحنا هنقدّملك!"
+_PITCH = (
+    f"🔥 <b>قريبًا: {HOOK}</b>\n\n"
+    "ارفع الـ CV <b>مرة واحدة</b>، والباقي علينا:\n\n"
+    "📄 <b>CV واحد</b> يوصل للشركات اللي بتطلب مهنتك\n"
+    "💬 <b>على الواتساب والإيميل</b>، من غير ما تكتب لحد\n"
+    "📅 <b>ميعاد الإنترفيو</b> ننسّقه مع الشركة ويوصلك هنا\n\n"
+)
+TEXT = _PITCH + (
+    "👇 احجز مكانك، وهنبعتلك أول ما نشتغل.\n\n"
     "<i>لسه بنجهزها، فمتبعتش الـ CV دلوقتي.</i>"
 )
+CHANNEL_TEXT = _PITCH + "👇 سجّل دلوقتي في البوت، وهنبعتلك أول ما نشتغل."
 
 
-def buttons(asked: bool, home: bool = True) -> InlineKeyboardMarkup:
+def share_url(username: str) -> str:
+    link = f"https://t.me/{username}?start=cv"
+    words = f"🔥 قريبًا: {HOOK}\nارفع الـ CV مرة واحدة، ويوصل للشركات اللي بتطلب مهنتك."
+    return f"https://t.me/share/url?url={quote(link, safe='')}&text={quote(words, safe='')}"
+
+
+def buttons(asked: bool, username: str | None, home: bool = True) -> InlineKeyboardMarkup:
     """home=False for the announcement: its first copy is what the others are copied from, so it must stay as it is."""
     press = "cv:yes" if home else "cv:yes:card"
-    notify = button("✅ هنبلّغك أول ما تشتغل", press) if asked else button("🔔 بلّغني لما تشتغل", press, GREEN)
-    return keyboard([notify], [button("🏠 الرئيسية", "home")] if home else [])
+    notify = button("✅ مكانك محجوز، هنبلّغك", press) if asked else button("🔥 احجز مكاني", press, GREEN)
+    share = [InlineKeyboardButton(text="📤 قول لصاحبك اللي بيدوّر على شغل", url=share_url(username))] if username else []
+    return keyboard([notify], share, [button("🏠 الرئيسية", "home")] if home else [])
 
 
-def screen(asked: bool) -> View:
-    return TEXT, buttons(asked)
+def screen(asked: bool, waiting: int, username: str | None) -> View:
+    crowd = f"\n\n👥 حجزوا لحد دلوقتي: <b>{waiting}</b>" if waiting >= ENOUGH else ""
+    return TEXT + crowd, buttons(asked, username)
 
 
-def admin_screen(asked: int, today: int) -> View:
+async def send_poster(bot: Bot, chat_id: int, text: str, markup: InlineKeyboardMarkup) -> Message:
+    return await bot.send_photo(chat_id, FSInputFile(POSTER), caption=text, reply_markup=markup, parse_mode="HTML")
+
+
+def channel_buttons(username: str) -> InlineKeyboardMarkup:
+    return keyboard([InlineKeyboardButton(text="🔥 احجز مكاني", url=f"https://t.me/{username}?start=cv", style=GREEN)])
+
+
+def admin_screen(asked: int, today: int, username: str | None) -> View:
     return (
-        "<b>🚀 إعلان ميزة الـ CV</b>\n\n"
-        "المشتركين شايفينه في القائمة الرئيسية وفي «تقديماتي».\n\n"
-        f"طلبوا نبلّغهم: <b>{asked}</b>\n"
-        f"منهم آخر 24 ساعة: {today}\n\n"
-        "عايز توصّله لكل المشتركين في رسالة؟ هتشوفها الأول وتأكد.",
-        keyboard([button("📣 جهّز رسالة للكل", "a:cvsend", BLUE)],
+        "<b>🔥 إعلان ميزة الـ CV</b>\n\n"
+        f"حجزوا مكان: <b>{asked}</b> (آخر 24 ساعة: {today})\n\n"
+        f"<b>لينك الإعلان:</b>\n<code>https://t.me/{username}?start=cv</code>\n"
+        "بيفتح الإعلان بالصورة على طول. وللجروبات زوّد رقم الجروب عشان تعرف مين جه منين، زي:\n"
+        f"<code>https://t.me/{username}?start=cv-01</code>\n\n"
+        "الرسالة والبوست هتشوفهم الأول وتأكد قبل ما يتبعتوا.",
+        keyboard([button("📣 رسالة لكل المشتركين", "a:cvsend", BLUE)], [button("📢 بوست في القناة", "a:cvpost", BLUE)],
                  [button("🔄 تحديث", "a:cv"), button("🔙 الأرقام", "a:stats")]),
     )

@@ -7,7 +7,7 @@ import asyncpg
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, CopyMessage, EditMessageText, GetChatMember, GetMe, GetUpdates, SendMessage
+from aiogram.methods import AnswerCallbackQuery, CopyMessage, EditMessageText, GetChatMember, GetMe, GetUpdates, SendMessage, SendPhoto
 from aiogram.types import Chat, ChatMemberLeft, ChatMemberMember, Message, Update, User
 
 from jobsbot.config import Settings
@@ -55,6 +55,10 @@ class FakeTelegram(BaseSession):
         if isinstance(method, (SendMessage, EditMessageText)):
             self.n += 1
             return Message(message_id=self.n, date=datetime.now(timezone.utc), chat=Chat(id=method.chat_id, type="private"))
+        if isinstance(method, SendPhoto):
+            self.n += 1
+            chat = Chat(id=method.chat_id if isinstance(method.chat_id, int) else -5, type="private")
+            return Message(message_id=self.n, date=datetime.now(timezone.utc), chat=chat)
         return True
 
     def sent(self, chat_id=None):

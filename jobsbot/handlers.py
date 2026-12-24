@@ -97,6 +97,11 @@ async def remember_name(handler, event: Message | CallbackQuery, data: dict):
     return result
 
 
+async def cv_view(user_id: int, bot: Bot, db: Database) -> ui.View:
+    asked = (await db.user(user_id))["cv_notify_at"] is not None
+    return cv.screen(asked, (await db.cv_asked())[0], await bot_name(bot))
+
+
 def build_router() -> Router:
     router = Router()
     router.message.outer_middleware(remember_name)
@@ -112,8 +117,11 @@ def build_router() -> Router:
     @user.message(CommandStart())
     async def start(message: Message, command: CommandObject, bot: Bot, db: Database, settings: Settings,
                     taxonomy: Taxonomy):
-        uid, payload = message.from_user.id, command.args or ""
+        uid, payload = message.from_user.id, (command.args or "").strip()
         shared = re.fullmatch(r"job_(\d{1,18})", payload)
+        about_cv = re.fullmatch(r"cv(?:[-_](\w{1,28}))?", payload, re.ASCII)  # the ad of the CV feature; cv-01: from group 01
+        if about_cv and about_cv[1]:
+            payload = about_cv[1]
         source = "share" if shared else payload.lower() if re.fullmatch(r"[\w-]{1,32}", payload, re.ASCII) else None
         if source and not shared:
             source = await db.link_code(source)
@@ -135,6 +143,10 @@ def build_router() -> Router:
                 await reply(message, await ui.home(uid, message.from_user.first_name, db, taxonomy))
             return
         await db.activate(uid)
+        if about_cv:
+            text, markup = await cv_view(uid, bot, db)
+            await cv.send_poster(bot, uid, text, markup)
+            return
         await reply(message, await ui.home(uid, message.from_user.first_name, db, taxonomy))
 
     @user.message(Command("latest"))
@@ -148,9 +160,9 @@ def build_router() -> Router:
         await reply(message, await ui.today_screen(message.from_user.id, "", db, taxonomy))
 
     @user.message(F.document)
-    async def sent_cv(message: Message, db: Database):
+    async def sent_cv(message: Message, bot: Bot, db: Database):
         """Most likely a CV: say that the feature is still to come. The file is not kept."""
-        await reply(message, cv.screen((await db.user(message.from_user.id))["cv_notify_at"] is not None))
+        await reply(message, await cv_view(message.from_user.id, bot, db))
 
     @user.message(Command("mine"))
     @user.message(F.text == ui.MINE)
@@ -294,12 +306,12 @@ def build_router() -> Router:
         await ack(query, text, alert=not queued)
 
     @user.callback_query(F.data.in_({"cv:yes", "cv:yes:card"}))
-    async def cv_notify(query: CallbackQuery, db: Database):
+    async def cv_notify(query: CallbackQuery, bot: Bot, db: Database):
         uid = query.from_user.id
         await db.user(uid)
         await db.ask_for_cv(uid)
-        await ack(query, "تمام ✅ هنبعتلك هنا أول ما الميزة تشتغل.", alert=True)
-        await set_buttons(query, cv.buttons(True, home=query.data == "cv:yes"))
+        await ack(query, "🔥 مكانك محجوز! هنبعتلك هنا أول ما نشتغل.", alert=True)
+        await set_buttons(query, cv.buttons(True, await bot_name(bot), home=query.data == "cv:yes"))
 
     @user.callback_query(F.data.regexp(r"^day:\d{1,18}$"))
     async def job_of_today(query: CallbackQuery, bot: Bot, db: Database, taxonomy: Taxonomy):
@@ -406,7 +418,7 @@ def build_router() -> Router:
         elif action == "today":
             view = await ui.today_screen(uid, arg, db, taxonomy)
         elif action == "cv":
-            view = cv.screen((await db.user(uid))["cv_notify_at"] is not None)
+            view = await cv_view(uid, bot, db)
         elif action == "pl":
             if arg == "all" or arg in PLACES.names:
                 await db.set_places(uid, None if arg == "all" else arg)

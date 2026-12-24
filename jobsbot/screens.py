@@ -26,7 +26,7 @@ SEARCH_TIP = "💡 أسرع طريقة: دوس «ابحث» أو اكتب شغل
 SEARCH = "🔍 ابحث عن شغلك..."
 
 LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "📝 إضافة تخصص", "⚙️ الإعدادات"
-TODAY, CV = "📋 ملخص اليوم", "🚀 قريبًا: قدّم بالـ CV"
+TODAY, CV = "📋 ملخص اليوم", "🔥 إحنا هنقدّملك (قريبًا)"
 SAVED, APPLIED, PLACE = "⭐ المحفوظة", "📮 تقديماتي", "📍 المحافظة"
 WORK, EXP = "🕒 نوع الشغل", "📈 الخبرة"
 
@@ -182,17 +182,18 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
         *([f"📈 خبرة: {years}"] if (years := experience_name(user)) else []),
         *([f"🕒 {work}"] if (work := work_names(user)) else []),
         "📬 وصلك آخر 7 أيام: " + (jobs_count(received) if received else "لسه مفيش"),
+        "", "🔥 <b>قريبًا:</b> ارفع الـ CV مرة واحدة، وإحنا نقدّملك على الشركات",
     ]
     first = button(LATEST, "latest", BLUE) if active else button("▶️ شغّل الوظايف", "resume", GREEN)
     return "\n".join(lines), keyboard(
         [button("⚡ كمّل تفعيل حسابك", "setup", GREEN)] if user["setup"] is not None else [],
         [first],
+        [button(CV, "cv", GREEN)],
         [button(TODAY, "today")],
         [button(MINE, "mine"), button(ADD, "sec")],
         [button(SAVED, "saved"), button(APPLIED, "applied")],
         [button(PLACE, "pl"), button(EXP, "exp")],
         [button(WORK, "work"), button(SETTINGS, "set")],
-        [button(CV, "cv")],
         [button("❓ المساعدة", "help")],
     )
 
@@ -334,7 +335,7 @@ async def applied_screen(user_id: int, page: int, db: Database) -> View:
         "<b>📮 تقديماتي</b>",
         "لسه مسجلتش أي تقديم. بعد ما تقدم على وظيفة، دوس «قدّمت» تحتها وهتلاقيها هنا بتاريخها.", jobs, page, "applied",
     )
-    return text, keyboard(*markup.inline_keyboard[:-1], [button(CV, "cv")], markup.inline_keyboard[-1])
+    return text, keyboard(*markup.inline_keyboard[:-1], [button(CV, "cv", GREEN)], markup.inline_keyboard[-1])
 
 
 TODAY_PAGE = 10

@@ -124,9 +124,8 @@ def _definite(name: str) -> str:
 
 def pay_of(ad: Ad) -> str:
     """What the ad says about the pay, or nothing."""
-    if ad.extra and _PAY.search(normalize(ad.extra)):
-        return ad.extra
-    return ad.description.partition("الراتب: ")[2]
+    pay = ad.extra if ad.extra and _PAY.search(normalize(ad.extra)) else ad.description.partition("الراتب: ")[2]
+    return re.sub(r"(?<=\d)\s*[-–]\s*(?=\d)", " لـ ", pay)  # Telegram takes "19000-21500" for a phone number
 
 
 def describe(ad: Ad, topics, places: list[str], taxonomy: Taxonomy) -> str:

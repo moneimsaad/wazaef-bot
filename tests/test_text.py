@@ -6,7 +6,7 @@ from jobsbot.places import PLACES
 from jobsbot.traits import find_traits, find_years
 
 from jobsbot.render import job_message
-from jobsbot.template import apply_link, describe, layout, parse, posted_on, whatsapp
+from jobsbot.template import apply_link, describe, layout, parse, pay_of, posted_on, whatsapp
 from jobsbot.textnorm import ad_age, broken_rule, extract_contacts, fingerprint, since
 
 
@@ -263,3 +263,8 @@ def test_apply_button_falls_back_to_the_form():
 def test_pay_by_experience_does_not_ask_for_it():
     assert find_years("مدير فرع — الراتب حسب الخبرة") is None and find_years("راتب مجزٍ وفقا للخبرة") is None
     assert find_years("محاسب خبرة 3 سنوات — من 16,000 جنيه حسب الخبرة") == 3
+
+
+def test_pay_range_is_not_a_phone_number():
+    assert pay_of(parse("سواقين تريلا — 19000-21500 جنيه")) == "19000 لـ 21500 جنيه"
+    assert pay_of(parse("محاسب — 9,000 جنيه")) == "9,000 جنيه" and pay_of(parse("محاسب")) == ""

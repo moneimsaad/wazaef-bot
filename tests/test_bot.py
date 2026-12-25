@@ -1314,3 +1314,26 @@ async def test_admin_follows_what_subscribers_choose(feed, make, post, db, sende
     assert "f60" not in await db.topics(ADMIN)
     await feed(make.press(ADMIN, "a:follow:turn"))
     assert "f60" in await db.topics(ADMIN) and await db.topics(1) == {R, "f58", "f59", "f60"}
+
+
+async def test_send_all_jobs_of_the_summary(feed, make, post, db, sender, tg):
+    await subscribe(feed, make, 1)
+    await feed(make.press(1, "w:f58"), make.press(1, "w:f59"))
+    for i in range(12):
+        await post(f"محاسب رقم {i}\n\n📞 010123456{i:02d}")
+    await post("محامي عقود\n\n📞 01012345670")
+    await drain(db, sender)  # all of them were received before
+    await feed(make.press(1, "today:f58:1"))
+    assert pressed(tg.last_view())["dayall:f58"] == "📬 ابعتلي الكل (12)"
+    before = len(tg.sent(1))
+    await feed(make.press(1, "dayall:f58"), make.press(1, "dayall:f58"))  # a double tap sends once
+    assert "في الطريق" in tg.alerts()[-1]
+    for _ in range(12):
+        await db.pool.execute("UPDATE users SET next_send_at = now()")
+        sender.limiter.next_at = 0
+        assert await sender.step()
+    got = tg.sent(1)[before:]
+    assert [re.search(r"محاسب رقم (\d+)", t)[1] for t in got] == [str(i) for i in range(11, -1, -1)]
+    await feed(make.text(1, "/stop"), make.press(1, "dayall:f58"))
+    assert "متوقفة" in tg.alerts()[-1]
+    assert not await db.pool.fetchval("SELECT count(*) FROM deliveries WHERE status = 'pending'")

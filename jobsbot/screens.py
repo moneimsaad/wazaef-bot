@@ -379,7 +379,8 @@ async def today_screen(user_id: int, arg: str, db: Database, taxonomy: Taxonomy)
     nav = [button("السابق", f"today:{domain}:{page - 1}")] if page else []
     nav += [button("التالي", f"today:{domain}:{page + 1}")] if page < pages - 1 else []
     head = f"{title}\n💼 <b>{name}</b>: {jobs_count(len(jobs))}" + (f" (صفحة {page + 1} من {pages})" if pages > 1 else "")
-    return f"{head}\n\n" + "\n\n".join(lines) + "\n\n👇 دوس على رقم الوظيفة تفتح تفاصيلها ورابط التقديم.", keyboard(
+    return f"{head}\n\n" + "\n\n".join(lines) + "\n\n👇 دوس على رقم الوظيفة تفتح تفاصيلها ورابط التقديم، أو «ابعتلي الكل».", keyboard(
+        [button(f"📬 ابعتلي الكل ({len(jobs)})", f"dayall:{domain}", GREEN)] if len(jobs) > 1 else [],
         *rows_of(numbers, 5), nav, [*other, *home_row])
 
 

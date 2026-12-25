@@ -313,6 +313,16 @@ def build_router() -> Router:
         await ack(query, "🔥 مكانك محجوز! هنبعتلك هنا أول ما نشتغل.", alert=True)
         await set_buttons(query, cv.buttons(True, await bot_name(bot), home=query.data == "cv:yes"))
 
+    @user.callback_query(F.data.regexp(r"^dayall:f\d{1,3}$"))
+    async def all_jobs_of_today(query: CallbackQuery, db: Database):
+        uid = query.from_user.id
+        if (await db.user(uid))["state"] != "active":
+            await ack(query, "الوظايف متوقفة عندك. شغّلها من ⚙️ الإعدادات.", alert=True)
+            return
+        count = await db.queue_today(uid, query.data.split(":")[1])
+        await ack(query, f"📬 هتوصلك {ui.jobs_count(count)} ورا بعض، كل واحدة بتفاصيلها." if count
+                  else "الوظايف في الطريق ليك 📬")
+
     @user.callback_query(F.data.regexp(r"^day:\d{1,18}$"))
     async def job_of_today(query: CallbackQuery, bot: Bot, db: Database, taxonomy: Taxonomy):
         """Opened from the summary: a new message, so the summary stays."""

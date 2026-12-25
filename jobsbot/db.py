@@ -436,6 +436,19 @@ class Database:
             " ORDER BY j.posted_at DESC, j.id DESC", user_id, domain
         )
 
+    async def queue_today(self, user_id: int, domain: str) -> int:
+        """Queue every job of today's summary, in its order, received before or not. Returns how many were added."""
+        result = await self.pool.execute(
+            f"""INSERT INTO deliveries (user_id, job_id, asked, next_attempt_at)
+                SELECT $1, id, true, now() + row_number() OVER (ORDER BY posted_at DESC, id DESC) * interval '1 microsecond'
+                FROM (SELECT DISTINCT j.id, j.posted_at {TODAY} AND split_part(ut.topic, '.', 1) = $2) today
+                ON CONFLICT (user_id, job_id) DO UPDATE
+                SET status = 'pending', asked = true, attempts = 0, next_attempt_at = excluded.next_attempt_at
+                WHERE deliveries.status <> 'sending' AND NOT (deliveries.status = 'pending' AND deliveries.asked)""",
+            user_id, domain,
+        )
+        return int(result.split()[-1])
+
     async def ask_for_cv(self, user_id: int) -> None:
         await self.pool.execute(
             "UPDATE users SET cv_notify_at = COALESCE(cv_notify_at, now()) WHERE id = $1", user_id)

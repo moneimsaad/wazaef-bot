@@ -72,8 +72,23 @@ async def stats_card(db: Database):
     )
     review = [button(f"🔎 مراجعة ({s['review']})", "a:review", BLUE)] if s["review"] else []
     return text, keyboard(review, [button("👥 المشتركين", "a:users:all:0"), button("📢 كارت القناة", "a:invite")],
+                          [button("🎯 متابعة كل المجالات", "a:follow")],
                           [button("🔗 لينكات الجروبات", "a:links:0"), button("🔥 إعلان الـ CV", "a:cv")],
                           [button("📈 الطلب والمصادر", "a:growth"), button("🔄 تحديث", "a:stats")])
+
+
+async def follow_card(user_id: int, db: Database):
+    on = (await db.user(user_id))["follow_all"]
+    domains = {t.split(".")[0] for t in await db.topics(user_id)}
+    return (
+        "<b>🎯 متابعة كل المجالات</b>\n\n"
+        "أي مجال مشترك يختاره بيتضاف لحسابك إنت كمان كله، ووظايفه بتوصلك.\n\n"
+        f"<b>الحالة:</b> {'🟢 شغالة' if on else '⏸ متوقفة'}\n"
+        f"<b>في حسابك:</b> {len(domains)} مجال\n\n"
+        "<i>المجال اللي تشيله من «تخصصاتي» مبيرجعش تاني. ومحافظتك وخبرتك ونوع الشغل بيفلتروا الوظايف عندك زي أي مشترك.</i>",
+        keyboard([button("⏸ وقّفها", "a:follow:turn", RED) if on else button("▶️ شغّلها", "a:follow:turn", GREEN)],
+                 [button("🎯 تخصصاتي", "mine"), button("🔙 الأرقام", "a:stats")]),
+    )
 
 
 SHARED = "مشاركة وظيفة من مشترك"
@@ -390,6 +405,15 @@ def build_admin_router() -> Router:
             text, markup = card(channel, 0, await db.jobs_today())
             await bot.send_message(query.from_user.id, text, reply_markup=markup, parse_mode="HTML",
                                    link_preview_options=LinkPreviewOptions(is_disabled=True))
+
+    @admin.callback_query(F.data.in_({"a:follow", "a:follow:turn"}))
+    async def follow(query: CallbackQuery, bot: Bot, db: Database):
+        uid = query.from_user.id
+        if query.data == "a:follow:turn":
+            await db.user(uid)
+            await db.toggle_follow_all(uid)
+        await ack(query)
+        await show(query, bot, *await follow_card(uid, db))
 
     @admin.callback_query(F.data == "a:cv")
     async def cv_panel(query: CallbackQuery, bot: Bot, db: Database):

@@ -25,7 +25,18 @@ from .web import WebReader
 log = logging.getLogger("jobsbot")
 
 
-async def maintenance(bot: Bot, db: Database, settings: Settings) -> None:
+async def tell_followed(bot: Bot, db: Database, taxonomy: Taxonomy) -> None:
+    """Tell each admin which domains were added to their account because a subscriber chose them."""
+    await db.follow_all()  # what was chosen while the bot was off, or imported
+    for admin, domains in (await db.new_followed()).items():
+        names = "، ".join(taxonomy.by_key[d].short for d in domains if d in taxonomy.by_key)
+        try:
+            await bot.send_message(admin, f"🎯 اتضاف لحسابك، لأن فيه مشتركين اختاروه: {names}")
+        except Exception as e:
+            log.warning("could not tell admin %s: %s", admin, e)
+
+
+async def maintenance(bot: Bot, db: Database, settings: Settings, taxonomy: Taxonomy) -> None:
     reported, tick = 0, 0
     try:
         await db.housekeeping(settings.job_ttl_days)  # a heartbeat before the slower checks
@@ -37,6 +48,7 @@ async def maintenance(bot: Bot, db: Database, settings: Settings) -> None:
     while True:
         try:
             await db.housekeeping(settings.job_ttl_days)
+            await tell_followed(bot, db, taxonomy)
             for b in await db.finish_broadcasts():
                 await tell_admins(
                     bot, settings, f"📣 الرسالة الجماعية #{b['id']} خلصت: وصلت لـ {b['sent']}، وفشلت مع {b['failed']}."
@@ -77,6 +89,7 @@ async def main() -> None:
         lost = asyncio.Event()
         guard.add_termination_listener(lambda _: lost.set())
         await db.migrate()
+        db.admins = settings.admin_ids
         await db.seed_links(GROUPS)
         if moved := await db.apply_merges(taxonomy):
             log.info("moved the choices of %s users to merged specialties", moved)
@@ -110,7 +123,7 @@ async def main() -> None:
         stop_wait, lost_wait = asyncio.create_task(stop.wait()), asyncio.create_task(lost.wait())
         polling = asyncio.create_task(Poller(bot, dp, on_post, on_conflict=on_conflict).run())
         workers = [asyncio.create_task(sender.run()) for _ in range(settings.send_workers)]
-        upkeep = asyncio.create_task(maintenance(bot, db, settings))
+        upkeep = asyncio.create_task(maintenance(bot, db, settings, taxonomy))
         reader = asyncio.create_task(WebReader(bot, db, settings, taxonomy, tell_admins).run())
         editor = asyncio.create_task(ChannelEditor(bot, db, settings, taxonomy, tell_admins).run())
         inviter = asyncio.create_task(Inviter(bot, db, settings, sender.limiter, tell_admins).run())

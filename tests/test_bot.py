@@ -13,6 +13,7 @@ from aiogram.exceptions import (
 from aiogram.types import ForceReply, InlineKeyboardMarkup, ReplyKeyboardRemove
 
 from jobsbot import screens as ui
+from jobsbot.__main__ import tell_followed
 from jobsbot.channel import ChannelEditor
 from jobsbot.check import run_checks
 from jobsbot.config import Settings
@@ -1284,3 +1285,32 @@ async def test_cv_ad_link_and_channel_post(feed, make, db, tg, settings, taxonom
     text = re.sub("<[^>]+>", "", post.caption)
     await ingest_channel_post(make.post(text, chat_id=-5, username="jobs_eg").channel_post, db, settings, taxonomy)
     assert await db.pool.fetchval("SELECT count(*) FROM jobs") == 0
+
+
+async def test_admin_follows_what_subscribers_choose(feed, make, post, db, sender, tg, bot, taxonomy):
+    await subscribe(feed, make, 1)
+    await feed(make.press(1, "w:f58"))  # before the feature
+    await subscribe(feed, make, ADMIN)
+    await feed(make.press(ADMIN, "t:f59.s1"))  # one specialty of a domain that will be added whole
+    db.admins = frozenset({ADMIN, 555})  # 555 never opened the bot
+    await tell_followed(bot, db, taxonomy)
+    assert await db.topics(ADMIN) == {"f58", "f59.s1"} and "محاسبة" in tg.sent(ADMIN)[-1]
+    await feed(make.press(1, f"t:{R}"), make.press(1, "w:f59"))
+    assert await db.topics(ADMIN) == {"f58", "f59", "f9"}
+    await tell_followed(bot, db, taxonomy)
+    count = len(tg.sent(ADMIN))
+    await tell_followed(bot, db, taxonomy)
+    assert len(tg.sent(ADMIN)) == count  # told once
+    await post("مطلوب محامي\nhr@b.com")
+    await drain(db, sender)
+    assert any("مطلوب محامي" in t for t in tg.sent(ADMIN))
+    assert {r["domain"]: r["users"] for r in await db.demand()}["f58"] == 1  # the admin's copy is not demand
+
+    await feed(make.press(ADMIN, "x:f58:0"), make.press(1, "x:f58:0"), make.press(1, "w:f58"))
+    assert "f58" not in await db.topics(ADMIN)  # removed by the admin: stays removed
+    await feed(make.press(ADMIN, "a:follow:turn"), make.press(1, "w:f60"))
+    assert "f60" not in await db.topics(ADMIN)
+    await feed(make.press(1, "a:follow:turn"))  # not an admin
+    assert "f60" not in await db.topics(ADMIN)
+    await feed(make.press(ADMIN, "a:follow:turn"))
+    assert "f60" in await db.topics(ADMIN) and await db.topics(1) == {R, "f58", "f59", "f60"}

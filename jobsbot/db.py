@@ -84,6 +84,7 @@ class NewJob:
 class Database:
     def __init__(self, pool: asyncpg.Pool):
         self.pool = pool
+        self.admins: frozenset[int] = frozenset()  # they follow what everyone else chooses
 
     @classmethod
     async def connect(cls, dsn: str, **kwargs) -> "Database":
@@ -163,6 +164,36 @@ class Database:
                 "DELETE FROM user_topics WHERE user_id = $1 AND topic = ANY($2)", user_id, list(old - new)
             )
             await con.execute("INSERT INTO user_topics SELECT $1, unnest($2::text[])", user_id, list(new - old))
+        if new - old and user_id not in self.admins:
+            await self.follow_all()
+
+    async def follow_all(self) -> None:
+        """Add to each admin the whole domains that subscribers chose and this admin was not given before."""
+        for admin in self.admins:
+            async with self.pool.acquire() as con, con.transaction():
+                if not await con.fetchval("SELECT follow_all FROM users WHERE id = $1 FOR UPDATE", admin):
+                    continue  # turned off, or never opened the bot
+                added = [r["domain"] for r in await con.fetch(
+                    """INSERT INTO followed (user_id, domain, told)
+                       SELECT DISTINCT $1::bigint, split_part(ut.topic, '.', 1),
+                              EXISTS (SELECT 1 FROM user_topics WHERE user_id = $1 AND topic = split_part(ut.topic, '.', 1))
+                       FROM user_topics ut WHERE ut.user_id <> ALL($2::bigint[])
+                       ON CONFLICT DO NOTHING RETURNING domain""", admin, list(self.admins)
+                )]
+                await con.execute(
+                    "DELETE FROM user_topics WHERE user_id = $1 AND split_part(topic, '.', 1) = ANY($2)", admin, added)
+                await con.execute("INSERT INTO user_topics SELECT $1, unnest($2::text[])", admin, added)
+
+    async def new_followed(self) -> dict[int, list[str]]:
+        """{admin: domains added since the last time this was asked}."""
+        found: dict[int, list[str]] = {}
+        for r in await self.pool.fetch("UPDATE followed SET told = true WHERE NOT told RETURNING user_id, domain"):
+            found.setdefault(r["user_id"], []).append(r["domain"])
+        return found
+
+    async def toggle_follow_all(self, user_id: int) -> None:
+        await self.pool.execute("UPDATE users SET follow_all = NOT follow_all WHERE id = $1", user_id)
+        await self.follow_all()
 
     # ---- who the users are, and inviting them to the channel (invite.py) ----
 
@@ -722,6 +753,8 @@ class Database:
                      AND split_part(jt.topic, '.', 1) = w.domain) AS jobs
                FROM (SELECT split_part(ut.topic, '.', 1) AS domain, count(DISTINCT ut.user_id) AS users
                      FROM user_topics ut JOIN users u ON u.id = ut.user_id AND u.state = 'active'
+                     WHERE NOT EXISTS (SELECT 1 FROM followed f  -- an admin's copy is not demand
+                                       WHERE f.user_id = ut.user_id AND f.domain = split_part(ut.topic, '.', 1))
                      GROUP BY 1) w
                ORDER BY w.users DESC, w.domain LIMIT $1""", limit
         )

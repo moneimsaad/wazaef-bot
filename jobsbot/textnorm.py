@@ -78,6 +78,7 @@ def extract_contacts(text: str) -> list[str]:
 
 def clean_body(text: str) -> str:
     """Drop the channel's own footer and the "posted an hour ago" line, wrong by delivery time."""
+    text = re.sub("[\u200e\u200f]", "", text)  # direction.py adds them
     kept = [line for line in text.splitlines() if not _FURNITURE.match(line)]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 

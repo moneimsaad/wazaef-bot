@@ -5,9 +5,10 @@ import pytest
 from jobsbot.places import PLACES
 from jobsbot.traits import find_traits, find_years
 
+from jobsbot.direction import RLM, right_to_left
 from jobsbot.render import job_message
 from jobsbot.template import apply_link, describe, layout, parse, pay_of, posted_on, whatsapp
-from jobsbot.textnorm import ad_age, broken_rule, extract_contacts, fingerprint, since
+from jobsbot.textnorm import clean_body, ad_age, broken_rule, extract_contacts, fingerprint, since
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -268,3 +269,14 @@ def test_pay_by_experience_does_not_ask_for_it():
 def test_pay_range_is_not_a_phone_number():
     assert pay_of(parse("سواقين تريلا — 19000-21500 جنيه")) == "19000 لـ 21500 جنيه"
     assert pay_of(parse("محاسب — 9,000 جنيه")) == "9,000 جنيه" and pay_of(parse("محاسب")) == ""
+
+
+@pytest.mark.parametrize("line, marked", [
+    ("📄 <b>CV واحد</b> للشركات", True), ("💼 <b>Telesales (بنات)</b>", True), ("<b>3.</b> HR مسؤول تعيينات", True),
+    ("<b>محاسب</b> Senior", False), ("💼 <b>Office Manager</b>", False), ("https://example.com/job", False),
+    ("📩 رابط التقديم / https://wa.me/201012345678", False), ("&lt;محاسب&gt;", False),
+])
+def test_arabic_lines_stay_right_to_left(line, marked):
+    assert right_to_left(f"أول سطر\n{line}") == f"أول سطر\n{RLM if marked else ''}{line}"
+    assert right_to_left(right_to_left(line)) == right_to_left(line)
+    assert clean_body(right_to_left(line)) == line

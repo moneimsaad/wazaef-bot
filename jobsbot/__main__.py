@@ -12,6 +12,7 @@ from .channel import ChannelEditor
 from .check import report, run_checks
 from .config import Settings
 from .db import INSTANCE_LOCK, Database
+from .direction import right_to_left_messages
 from .groups import GROUPS
 from .handlers import COMMANDS, build_router
 from .ingest import ingest_channel_post
@@ -82,6 +83,7 @@ async def main() -> None:
     db = await connect(dsn)
     guard = await asyncpg.connect(dsn)
     bot = Bot(settings.bot_token.get_secret_value(), session=AiohttpSession(timeout=30))
+    bot.session.middleware(right_to_left_messages)
     try:
         # The lock lives as long as this connection, so it can never go stale.
         if not await guard.fetchval("SELECT pg_try_advisory_lock($1)", INSTANCE_LOCK):

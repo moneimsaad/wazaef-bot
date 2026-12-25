@@ -12,6 +12,7 @@ from aiogram.exceptions import (
 
 from aiogram.types import ForceReply, InlineKeyboardMarkup, ReplyKeyboardRemove
 
+from jobsbot import cv
 from jobsbot import screens as ui
 from jobsbot.__main__ import tell_followed
 from jobsbot.channel import ChannelEditor
@@ -19,6 +20,7 @@ from jobsbot.check import run_checks
 from jobsbot.config import Settings
 from jobsbot import db as database
 from jobsbot.invite import CannotCheck, Inviter
+from jobsbot.direction import RLM, right_to_left_messages
 from jobsbot.groups import GROUPS
 from jobsbot.import_old import import_state
 from jobsbot.ingest import ingest_channel_post
@@ -1337,3 +1339,12 @@ async def test_send_all_jobs_of_the_summary(feed, make, post, db, sender, tg):
     await feed(make.text(1, "/stop"), make.press(1, "dayall:f58"))
     assert "متوقفة" in tg.alerts()[-1]
     assert not await db.pool.fetchval("SELECT count(*) FROM deliveries WHERE status = 'pending'")
+
+
+async def test_direction_is_set_on_what_is_sent(bot, tg, taxonomy):
+    bot.session.middleware(right_to_left_messages)
+    await bot.send_message(1, "💼 Telesales بنات\nOffice Manager")
+    assert tg.calls[-1].text == f"{RLM}💼 Telesales بنات\nOffice Manager"
+    await cv.send_poster(bot, 1, "HR مسؤول", cv.buttons(False, "b"))
+    assert tg.calls[-1].caption == f"{RLM}HR مسؤول"
+    assert not re.search("[A-Za-z]", re.sub("<[^>]+>", "", cv.TEXT + cv.CHANNEL_TEXT))

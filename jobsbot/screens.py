@@ -182,7 +182,7 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
         *([f"📈 خبرة: {years}"] if (years := experience_name(user)) else []),
         *([f"🕒 {work}"] if (work := work_names(user)) else []),
         "📬 وصلك آخر 7 أيام: " + (jobs_count(received) if received else "لسه مفيش"),
-        "", "🔥 <b>قريبًا:</b> ارفع الـ CV مرة واحدة، وإحنا نقدّملك على الشركات",
+        "", "🔥 <b>قريبًا:</b> ارفع سيرتك الذاتية مرة واحدة، وإحنا نقدّملك على الشركات",
     ]
     first = button(LATEST, "latest", BLUE) if active else button("▶️ شغّل الوظايف", "resume", GREEN)
     return "\n".join(lines), keyboard(

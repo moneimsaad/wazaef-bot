@@ -89,7 +89,7 @@ async def test_order_paid_written_and_delivered(say, tap, feed, make, tg, db):
     await tap(1, f"a:o:give:{n}", f"a:o:drop!:{n}")  # not an admin
     assert (await db.cv_order(n))["status"] == "new"
     await tap(ADMIN, "a:o", f"a:o:start:{n}", f"a:o:start:{n}")
-    assert sum("بدأنا نكتب" in x for x in tg.sent(1)) == 1
+    assert sum("بدأ يكتب" in x for x in tg.sent(1)) == 1
     await tap(ADMIN, f"a:o:send:{n}")
     assert "ابعت الملفات الأول" in tg.alerts()[-1]
     await tap(ADMIN, f"a:o:give:{n}")
@@ -118,8 +118,8 @@ async def test_files_answer_the_questions(say, tap, feed, make, tg, db):
     await feed(make.file(1, "old <cv>.pdf"), make.photo(1))
     assert "old &lt;cv&gt;.pdf" in tg.last_view().text and "استلمت <b>2</b>" in tg.last_view().text
     await tap(1, "mk:next:files")
-    assert "بالإنجليزي" in tg.last_view().text
-    await say(1, "Ahmed Mahmoud", "Accountant")
+    assert "بالعربي أو الإنجليزي زي ما تحب" in tg.last_view().text
+    await say(1, "أحمد محمود", "Accountant")  # any language, whatever the CV's is
     await feed(make.photo(1, "late"))  # a file at another question
     assert "اتضاف لطلبك" in tg.last_view().text and "الخطوة 5 من 16" in tg.last_view().text
     await say(1, "01012345678", "a@b.co", "Cairo")
@@ -343,3 +343,12 @@ async def test_accounts_are_filled_in_once(db):
     await db.set_pay_to("instapay", None)
     await db.seed_pay_to(PAY_TO)
     assert await db.pay_to() == {"wallet": "01000000000"}
+
+
+async def test_link_that_opens_the_order(say, tg, db):
+    await db.pool.execute("INSERT INTO links (name, code) VALUES ('جروب', '01')")
+    await say(1, "/start order-01")
+    assert "فريق عمل متكامل" in tg.last_view().text and "mk:go" in pressed(tg.last_view())
+    await say(2, "/start order")
+    assert "mk:go" in pressed(tg.last_view())
+    assert (await db.user(1))["source"] == "01"

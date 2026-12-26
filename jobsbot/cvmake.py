@@ -178,15 +178,20 @@ def preview(data: dict, limit: int = 2800) -> str:
 
 def intro(cv: dict | None, orders: list) -> View:
     text = (
-        "<b>📄 CV احترافي بنظام ATS</b>\n\n"
-        "بنكتبهولك بإيدينا، مش قالب جاهز. جاوب على أسئلة بسيطة، وابعت شهاداتك أو الـ CV القديم لو عندك، والباقي علينا.\n\n"
+        "<b>📄 الـ CV بتاعك أول انطباع عنك. خلّيه يتكلم صح!</b>\n\n"
+        "سيبه على <b>فريق عمل متكامل</b> يكتبهولك باحتراف:\n\n"
+        "👥 <b>فريق متخصص</b> بيراجع بياناتك ويكتب الـ CV بنفسه، مش قالب جاهز\n"
+        "🎯 <b>متفصّل عليك</b> وعلى الوظيفة اللي بتقدّم عليها\n"
+        "🤖 <b>بنظام ATS</b> اللي الشركات بتفرز بيه السير الذاتية\n"
+        "🌍 <b>عربي أو إنجليزي</b> أو الاتنين\n\n"
+        "جاوب على أسئلة بسيطة وابعت شهاداتك لو عندك، والباقي على الفريق.\n\n"
         f"<b>السعر: <s>{WAS}</s> {PRICES['ar']} جنيه</b>"
     )
     if orders:
         text += "\n\n<b>📦 طلباتك</b>\n" + "\n".join(
             f"طلب #{o['id']} • {LANGS[o['lang']]} • {STATUS[o['status']]}" for o in orders)
     if cv is None:
-        return text, keyboard([button("🚀 اطلب دلوقتي" if not orders else "🆕 طلب جديد", "mk:go", GREEN)], [HOME])
+        return text, keyboard([button("🚀 اطلب الـ CV بتاعك دلوقتي" if not orders else "🆕 طلب جديد", "mk:go", GREEN)], [HOME])
     go = button("👁 راجع طلبك" if cv["data"].get("done") else "▶️ كمّل من مكان ما وقفت", "mk:go", GREEN)
     return text, keyboard([go], [button("🆕 ابدأ من الأول", "mk:new"), HOME])
 
@@ -205,7 +210,7 @@ def question(step: str, data: dict) -> View:
     nav = [button("🔙 رجوع", f"mk:back:{step}")] if step != "lang" or data.get("done") else []
     nav.append(button("🏠 أكمل بعدين", "home"))
     if step == "lang":
-        return top + "🌐 عايز الـ CV بأنهي لغة؟", keyboard(
+        return top + "🌐 عايز الـ CV يطلع بأنهي لغة؟\n\n<i>إجاباتك اكتبها باللغة اللي تريحك، والفريق هيظبطها.</i>", keyboard(
             [button(f"🇪🇬 عربي ({PRICES['ar']} ج)", "mk:lang:ar", BLUE), button(f"🇬🇧 إنجليزي ({PRICES['en']} ج)", "mk:lang:en", BLUE)],
             [button(f"🇪🇬🇬🇧 الاتنين ({PRICES['both']} ج)", "mk:lang:both", BLUE)], nav)
     if step == "files":
@@ -216,15 +221,12 @@ def question(step: str, data: dict) -> View:
     if step in PARTS:
         return group_screen(step, data, top, nav)
     text, example = ASK[step]
-    if step == "name" and data["lang"] != "ar":
-        text += "\nاكتبه بالإنجليزي زي ما تحب يظهر في الـ CV" + ("، ومعاه بالعربي." if data["lang"] == "both" else ".")
-        example = "Ahmed Mahmoud Elsayed" + (" - أحمد محمود السيد" if data["lang"] == "both" else "")
     old = None if "." in step else data.get(step)
     shown = f"\n\nالمكتوب دلوقتي:\n<b>{escape('، '.join(old) if isinstance(old, list) else old)}</b>" if old else ""
     skip = [button("⏭ سيبه زي ما هو", f"mk:keep:{step}")] if old else []
     if step in OPTIONAL:
         skip.append(button("🗑 شيله" if old else "⏭ تخطّي", f"mk:skip:{step}"))
-    return (f"{top}{text}\n\n<i>مثال:</i>\n<i>{escape(example)}</i>{shown}\n\n✍️ اكتب الإجابة في رسالة.",
+    return (f"{top}{text}\n\n<i>مثال:</i>\n<i>{escape(example)}</i>{shown}\n\n✍️ اكتب الإجابة في رسالة، بالعربي أو الإنجليزي زي ما تحب.",
             keyboard(skip, in_files(step, data), nav))
 
 
@@ -234,7 +236,7 @@ def in_files(step: str, data: dict) -> list:
 
 def files_screen(data: dict, top: str, nav: list) -> View:
     sent = data.get("files") or []
-    text = "📎 عندك CV قديم أو شهادات أو أي مستندات تفيدنا؟\n\nابعتهم هنا دلوقتي، صور أو ملفات. لو معندكش، عدّي الخطوة."
+    text = "📎 عندك CV قديم أو شهادات أو أي مستندات؟\n\nابعتهم هنا، صور أو ملفات. كل ما الفريق يعرف عنك أكتر، الـ CV يطلع أقوى. لو معندكش، عدّي الخطوة."
     if sent:
         text = f"📎 استلمت <b>{len(sent)}</b>:\n" + "\n".join(f"• {escape(f['name'])}" for f in sent) + "\n\nعندك حاجة تانية؟ ابعتها، أو دوس «كمّل»."
         go = [button("➡️ كمّل", "mk:next:files", GREEN)]
@@ -284,7 +286,7 @@ async def pay_screen(user_id: int, data: dict, db: Database) -> View:
     if balance >= price:
         return (f"<b>💳 تأكيد الطلب</b>\n\nاللغة: {LANGS[data['lang']]}\nالسعر: {price} ج\nرصيدك: {balance} ج\nهيتبقى: {balance - price} ج",
                 keyboard([button(f"✅ ادفع {price} ج وابعت الطلب", "mk:buy", GREEN)], back))
-    return (f"<b>🎉 طلبك جاهز!</b>\n\nالسعر: {price} ج\nرصيدك: {balance} ج\n\n"
+    return (f"<b>🎉 طلبك جاهز، والفريق مستني يبدأ!</b>\n\nالسعر: {price} ج\nرصيدك: {balance} ج\n\n"
             "اشحن رصيدك، وبعدها ابعت الطلب. إجاباتك محفوظة.",
             keyboard([button("⚡ اشحن رصيدك", "pay:top", GREEN)], back))
 
@@ -371,8 +373,8 @@ def build_cv_router() -> Router:
             return
         await db.wait_for(uid, None)
         await show(query, bot,
-                   f"<b>✅ طلبك #{order} وصلنا</b>\n\nهنبدأ نكتب الـ CV، وهيوصلك هنا في البوت أول ما يخلص. "
-                   "ولو احتجنا أي حاجة هنكلمك.\n\nتابع حالة طلبك من /cv",
+                   f"<b>✅ طلبك #{order} وصل لفريق العمل</b>\n\nالفريق هيراجع بياناتك ويكتب الـ CV باحتراف، وهيوصلك هنا في البوت أول ما يخلص. "
+                   "ولو احتجنا أي تفاصيل هنكلمك.\n\nتابع حالة طلبك من /cv",
                    keyboard([button("📦 طلباتي", "mk"), HOME]))
         await announce(order, bot, db, settings)
 

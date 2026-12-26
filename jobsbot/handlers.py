@@ -22,7 +22,7 @@ from . import screens as ui
 from . import setup
 from .admin import build_admin_router
 from .config import Settings
-from .cvmake import build_cv_router
+from .cvmake import build_cv_router, intro
 from .db import Database
 from .invite import CannotCheck, channel_of, check
 from .places import PLACES
@@ -134,8 +134,9 @@ def build_router() -> Router:
         uid, payload = message.from_user.id, (command.args or "").strip()
         shared = re.fullmatch(r"job_(\d{1,18})", payload)
         about_cv = re.fullmatch(r"cv(?:[-_](\w{1,28}))?", payload, re.ASCII)  # the ad of the CV feature; cv-01: from group 01
-        if about_cv and about_cv[1]:
-            payload = about_cv[1]
+        order_cv = re.fullmatch(r"order(?:[-_](\w{1,28}))?", payload, re.ASCII)  # the ad of the CV service
+        if ad := about_cv or order_cv:
+            payload = ad[1] or payload
         source = "share" if shared else payload.lower() if re.fullmatch(r"[\w-]{1,32}", payload, re.ASCII) else None
         if source and not shared:
             source = await db.link_code(source)
@@ -160,6 +161,9 @@ def build_router() -> Router:
         if about_cv:
             text, markup = await cv_view(uid, bot, db)
             await cv.send_poster(bot, uid, text, markup)
+            return
+        if order_cv:
+            await reply(message, intro(await db.cv(uid), await db.cv_orders(uid, 3)))
             return
         await reply(message, await ui.home(uid, message.from_user.first_name, db, taxonomy))
 

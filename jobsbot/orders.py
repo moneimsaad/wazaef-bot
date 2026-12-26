@@ -97,7 +97,7 @@ async def deliver(o: dict, bot: Bot, db: Database) -> str:
         log.warning("order %s was not delivered: %s", o["id"], e)
         await db.move_order(o["id"], ("done",), "working")
         return "❌ الملفات موصلتش. ممكن المشترك يكون حظر البوت. كلّمه واتساب، والطلب لسه مفتوح."
-    await tell(o["user_id"], f"<b>🎉 الـ CV بتاعك جاهز</b>\n\nطلب #{o['id']} فوق. بالتوفيق في التقديم!", bot,
+    await tell(o["user_id"], f"<b>🎉 الـ CV بتاعك جاهز</b>\n\nطلب #{o['id']} فوق، من شغل فريقنا مخصوص ليك.\n\nقدّم بيه وإنت واثق، وبالتوفيق! 🚀", bot,
                [button("✏️ عايز تعديل", f"cvfix:{o['id']}")], [button("🆕 أحدث الوظايف", "latest"), HOME])
     await db.forget_orders()
     return f"✅ طلب #{o['id']} اتسلم للمشترك."
@@ -153,7 +153,7 @@ def build_orders_router() -> Router:
         else:
             if action == "start" and await db.move_order(o["id"], ("new",), "working"):
                 note = "✍️ المشترك اتبلّغ إنك بدأت"
-                await tell(o["user_id"], f"✍️ بدأنا نكتب الـ CV بتاعك (طلب #{o['id']}). هيوصلك هنا أول ما يخلص.", bot, [HOME])
+                await tell(o["user_id"], f"✍️ فريق العمل بدأ يكتب الـ CV بتاعك (طلب #{o['id']}). هيوصلك هنا أول ما يخلص.", bot, [HOME])
             elif action == "send":
                 note = await deliver(o, bot, db)
             elif action == "drop!":
@@ -198,6 +198,6 @@ def build_orders_router() -> Router:
                 await bot.copy_message(admin_id, message.chat.id, message.message_id)
             except TelegramAPIError as e:
                 log.warning("could not message admin %s: %s", admin_id, e)
-        await message.answer("✅ التعديل وصلنا، وهيوصلك هنا أول ما يخلص.", reply_markup=keyboard([HOME]))
+        await message.answer("✅ التعديل وصل لفريق العمل، وهيوصلك هنا أول ما يخلص.", reply_markup=keyboard([HOME]))
 
     return router

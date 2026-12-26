@@ -43,7 +43,7 @@ COMMANDS = [
     BotCommand(command="places", description="المحافظات"),
     BotCommand(command="experience", description="سنين الخبرة"),
     BotCommand(command="work", description="نوع الشغل"),
-    BotCommand(command="cv", description="اعمل CV احترافي"),
+    BotCommand(command="cv", description="اطلب CV احترافي"),
     BotCommand(command="wallet", description="محفظتي وشحن الرصيد"),
     BotCommand(command="setup", description="ضبط الحساب خطوة بخطوة"),
     BotCommand(command="settings", description="الإعدادات"),

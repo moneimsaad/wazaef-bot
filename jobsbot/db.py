@@ -152,6 +152,7 @@ class Database:
         await self.pool.execute("UPDATE topups SET status = 'cancelled' WHERE user_id = $1 AND status = 'open'", user_id)
         await self.pool.execute(
             "UPDATE topups SET sender = NULL, photo = NULL WHERE user_id = $1 AND status <> 'pending'", user_id)
+        await self.forget_orders()
 
     async def toggle_general(self, user_id: int) -> None:
         await self.pool.execute("UPDATE users SET include_general = NOT include_general WHERE id = $1", user_id)
@@ -221,13 +222,9 @@ class Database:
     # ---- CV ----
 
     async def cv(self, user_id: int) -> dict | None:
-        """{step, data, paid}. paid: this very CV was paid for in the last 7 days, so changing it is free."""
-        row = await self.pool.fetchrow(
-            "SELECT step, data, paid_name, paid_at > now() - interval '7 days' AS recent FROM cvs WHERE user_id = $1", user_id)
-        if row is None:
-            return None
-        data = json.loads(row["data"])
-        return {"step": row["step"], "data": data, "paid": bool(row["recent"]) and row["paid_name"] == data.get("name")}
+        """The answers of an order that is not placed yet: {step, data}."""
+        row = await self.pool.fetchrow("SELECT step, data FROM cvs WHERE user_id = $1", user_id)
+        return {"step": row["step"], "data": json.loads(row["data"])} if row else None
 
     async def save_cv(self, user_id: int, step: str, data: dict) -> None:
         await self.pool.execute(
@@ -238,22 +235,67 @@ class Database:
     async def delete_cv(self, user_id: int) -> None:
         await self.pool.execute("DELETE FROM cvs WHERE user_id = $1", user_id)
 
-    async def buy_cv(self, user_id: int, price: int) -> bool:
-        """Take the price from the balance, once. False when the balance is short or the CV is gone."""
+    async def order_cv(self, user_id: int, prices: dict[str, int]) -> int | None:
+        """Turn the answers into a paid order. None when the balance is short or the answers are gone."""
         async with self.pool.acquire() as con, con.transaction():
             await con.execute("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", user_id)  # one purchase at a time
-            row = await con.fetchrow(
-                """SELECT data->>'name' AS name, paid_name = data->>'name' AND paid_at > now() - interval '7 days' AS paid
-                   FROM cvs WHERE user_id = $1""", user_id)
-            if row is None or row["paid"]:
-                return row is not None
+            data = await con.fetchval("SELECT data FROM cvs WHERE user_id = $1", user_id)
+            if data is None:
+                return None
+            price = prices[json.loads(data)["lang"]]
             if await con.fetchval("SELECT COALESCE(sum(amount), 0) FROM ledger WHERE user_id = $1", user_id) < price:
-                return False
-            await con.execute(
-                "INSERT INTO ledger (user_id, amount, kind, ref) VALUES ($1, $2, 'cv', 'cv:' || gen_random_uuid())",
-                user_id, -price)
-            await con.execute("UPDATE cvs SET paid_at = now(), paid_name = $2 WHERE user_id = $1", user_id, row["name"])
-            return True
+                return None
+            order = await con.fetchval(
+                "INSERT INTO cv_orders (user_id, price, data) VALUES ($1, $2, $3) RETURNING id", user_id, price, data)
+            await con.execute("INSERT INTO ledger (user_id, amount, kind, ref) VALUES ($1, $2, 'cv', $3)",
+                              user_id, -price, f"cv:{order}")
+            await con.execute("DELETE FROM cvs WHERE user_id = $1", user_id)
+            return order
+
+    async def cv_order(self, order_id: int) -> dict | None:
+        row = await self.pool.fetchrow(
+            """SELECT o.*, u.name, u.username, to_char(o.created_at AT TIME ZONE 'Africa/Cairo', 'DD/MM HH24:MI') AS day
+               FROM cv_orders o LEFT JOIN users u ON u.id = o.user_id WHERE o.id = $1""", order_id)
+        return {**row, "data": json.loads(row["data"]), "result": json.loads(row["result"])} if row else None
+
+    async def cv_orders(self, user_id: int | None = None, limit: int = 20) -> list[asyncpg.Record]:
+        """The user's own, newest first, or everyone's open ones, oldest first."""
+        return await self.pool.fetch(
+            f"""SELECT id, status, price, data->>'lang' AS lang, data->>'name' AS name,
+                       to_char(created_at AT TIME ZONE 'Africa/Cairo', 'DD/MM') AS day
+                FROM cv_orders WHERE {"user_id = $1 ORDER BY id DESC" if user_id else "$1::bigint IS NULL AND status IN ('new', 'working') ORDER BY id"}
+                LIMIT $2""", user_id, limit)
+
+    async def move_order(self, order_id: int, old: tuple[str, ...], new: str) -> bool:
+        """Change the status once: False when the order is not in one of the old ones."""
+        return bool(await self.pool.fetchval(
+            """UPDATE cv_orders SET status = $3, done_at = CASE WHEN $3 = 'done' THEN now() END
+               WHERE id = $1 AND status = ANY($2) RETURNING true""", order_id, list(old), new))
+
+    async def order_file(self, order_id: int, file: list[int] | None) -> int:
+        """Add a finished file to an open order, or start over with None. Returns how many there are."""
+        return await self.pool.fetchval(
+            """UPDATE cv_orders SET result = CASE WHEN $2::jsonb IS NULL THEN '[]' ELSE result || $2::jsonb END
+               WHERE id = $1 AND status IN ('new', 'working') RETURNING jsonb_array_length(result)""",
+            order_id, None if file is None else json.dumps([file])) or 0
+
+    async def cancel_order(self, order_id: int) -> asyncpg.Record | None:
+        """Cancel an open order and give its price back to the balance. None when it is not open."""
+        async with self.pool.acquire() as con, con.transaction():
+            row = await con.fetchrow(
+                """UPDATE cv_orders SET status = 'cancelled' WHERE id = $1 AND status IN ('new', 'working')
+                   RETURNING user_id, price""", order_id)
+            if row is None or not await con.fetchval(  # reopened for a change: the price goes back once at most
+                    """INSERT INTO ledger (user_id, amount, kind, ref) VALUES ($1, $2, 'back', $3)
+                       ON CONFLICT (ref) DO NOTHING RETURNING true""", row["user_id"], row["price"], f"back:{order_id}"):
+                return None
+            return row
+
+    async def forget_orders(self) -> None:
+        """Finished orders of deleted accounts keep no personal data."""
+        await self.pool.execute(
+            """UPDATE cv_orders o SET data = jsonb_build_object('lang', data->'lang'), result = '[]'
+               WHERE status IN ('done', 'cancelled') AND data ? 'name' AND NOT EXISTS (SELECT 1 FROM users WHERE id = o.user_id)""")
 
     # ---- wallet ----
 
@@ -346,8 +388,8 @@ class Database:
         return await self.pool.fetchrow(
             """SELECT COALESCE(sum(amount) FILTER (WHERE kind = 'cash'), 0) AS cash,
                       COALESCE(sum(stars) FILTER (WHERE kind = 'stars'), 0) AS stars,
-                      count(*) FILTER (WHERE kind = 'cv') AS cvs,
-                      count(*) FILTER (WHERE kind = 'cv' AND at > now() - interval '1 day') AS today,
+                      (SELECT count(*) FROM cv_orders WHERE status <> 'cancelled') AS cvs,
+                      (SELECT count(*) FROM cv_orders WHERE status <> 'cancelled' AND created_at > now() - interval '1 day') AS today,
                       COALESCE(sum(amount), 0) AS owed,
                       (SELECT count(*) FROM topups WHERE status = 'pending') AS pending,
                       (SELECT count(*) FROM cvs) AS started
@@ -898,6 +940,7 @@ class Database:
                           AND created_at > now() - interval '1 day') AS duplicates,
                       (SELECT count(*) FROM jobs WHERE status = 'review') AS review,
                       (SELECT count(*) FROM topups WHERE status = 'pending') AS topups,
+                      (SELECT count(*) FROM cv_orders WHERE status IN ('new', 'working')) AS orders,
                       (SELECT count(*) FROM deliveries WHERE status = 'sent'
                           AND sent_at > now() - interval '1 day') AS sent,
                       (SELECT count(*) FROM deliveries WHERE status IN ('pending', 'sending')) AS queued,

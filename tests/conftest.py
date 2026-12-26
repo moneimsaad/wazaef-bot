@@ -150,6 +150,10 @@ class Factory:
         size = {"file_id": f"file-{uid}", "file_unique_id": uid, "width": 9, "height": 9}
         return Update.model_validate({"update_id": self.n + 1, "message": self._message({"id": user, "type": "private"}, user, photo=[size])})
 
+    def file(self, user, name):
+        doc = {"file_id": f"file-{name}", "file_unique_id": name, "file_name": name}
+        return Update.model_validate({"update_id": self.n + 1, "message": self._message({"id": user, "type": "private"}, user, document=doc)})
+
     def checkout(self, user, payload, stars):
         self.n += 1
         return Update.model_validate({"update_id": self.n, "pre_checkout_query": {

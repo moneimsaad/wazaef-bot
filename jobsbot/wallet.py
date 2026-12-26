@@ -20,14 +20,15 @@ from .admin import IsAdmin
 from .config import Settings
 from .cvmake import Waiting
 from .db import Database
+from .orders import who
 from .screens import BLUE, GREEN, RED, View, button, keyboard
 from .telegram import ack, show
 
 log = logging.getLogger(__name__)
-AMOUNTS = (100, 200, 300)
+AMOUNTS = (99, 199, 300)  # the prices of a CV, and more
 METHODS = {"wallet": "📱 محفظة (فودافون كاش، أورنج، اتصالات، WE)", "instapay": "🏦 إنستاباي"}
 SHORT = {"wallet": "محفظة", "instapay": "إنستاباي"}
-KINDS = {"cash": "شحن بتحويل", "stars": "شحن بالنجوم", "cv": "عمل CV", "refund": "نجوم رجعتلك"}
+KINDS = {"cash": "شحن بتحويل", "stars": "شحن بالنجوم", "cv": "طلب CV", "refund": "نجوم رجعتلك", "back": "رجوع تمن CV"}
 STARS = "stars"  # option: how many Stars buy 100 pounds of balance. 0 = off
 PAGE = 10
 HOME = button("🏠 الرئيسية", "home")
@@ -36,8 +37,9 @@ TERMS = (
     "<b>شروط الدفع</b>\n\n"
     "• الرصيد بالجنيه، وبيتصرف جوه البوت بس.\n"
     "• التحويل بيتضاف بعد ما الإدارة تراجعه.\n"
-    "• الـ CV بيوصلك PDF وWord أول ما تدفع، وتعديله مجاني 7 أيام.\n"
-    "• لو اتخصم منك ومستلمتش الملفات، ابعت /paysupport."
+    "• الـ CV بيتكتب يدوي، وبيوصلك هنا في البوت أول ما يخلص.\n"
+    "• لو الطلب اتلغى من عندنا، تمنه بيرجع لرصيدك.\n"
+    "• أي مشكلة في الدفع: /paysupport"
 )
 
 
@@ -57,7 +59,7 @@ async def wallet_screen(user_id: int, db: Database) -> View:
     text = f"<b>💎 محفظتي</b>\n\nالرصيد المتاح: <b>{await db.balance(user_id)} ج</b>\n\n<b>آخر المعاملات</b>\n"
     return text + ("\n".join(map(entry_line, entries)) or "لسه مفيش."), keyboard(
         [button("⚡ شحن الرصيد", "pay:top", GREEN)], [button("📜 سجل المعاملات", "pay:log:0")],
-        [button("📄 اعمل CV", "mk"), HOME])
+        [button("📄 اطلب CV", "mk"), HOME])
 
 
 async def log_screen(user_id: int, page: int, db: Database) -> View:
@@ -104,19 +106,14 @@ CANCEL = keyboard([button("❌ إلغاء", "pay"), HOME])
 async def after_charge(user_id: int, amount: int, bot: Bot, db: Database) -> None:
     """Tell the user, and lead back to a CV that waits for the payment."""
     cv = await db.cv(user_id)
-    ready = cv and cv["data"].get("done") and not cv["paid"]
+    ready = cv and cv["data"].get("done")
     await bot.send_message(
         user_id, f"✅ <b>اتضاف {amount} ج لرصيدك</b>\n\nرصيدك دلوقتي: {await db.balance(user_id)} ج", parse_mode="HTML",
-        reply_markup=keyboard([button("🚀 استلم الـ CV بتاعك", "mk:make", GREEN) if ready else button("📄 اعمل CV", "mk", GREEN)],
+        reply_markup=keyboard([button("🚀 كمّل طلب الـ CV", "mk:make", GREEN) if ready else button("📄 اطلب CV", "mk", GREEN)],
                               [button("💎 محفظتي", "pay"), HOME]))
 
 
 # ---- the admin's screens ----
-
-def who(user_id: int, name: str | None, username: str | None) -> str:
-    link = f'<a href="tg://user?id={user_id}">{escape((name or "").strip() or f"مشترك {user_id}")}</a>'
-    return link + (f" @{username}" if username else "")
-
 
 def topup_card(t) -> tuple[str, object]:
     warn = "\n\n🚨 <b>الصورة دي اتبعتت قبل كده في طلب تاني!</b>" if t["same_photo"] else ""
@@ -153,8 +150,8 @@ async def pay_panel(bot: Bot, db: Database) -> View:
         f"تحويلات وافقت عليها: <b>{m['cash']} ج</b>\n"
         f"نجوم اتدفعت: {m['stars']}\n"
         f"نجوم في رصيد البوت: <b>{held}</b>\n"
-        f"CV اتباع: <b>{m['cvs']}</b> (آخر 24 ساعة: {m['today']})\n"
-        f"CV محفوظ دلوقتي: {m['started']}\n"
+        f"طلبات CV: <b>{m['cvs']}</b> (آخر 24 ساعة: {m['today']})\n"
+        f"لسه بيملوا البيانات: {m['started']}\n"
         f"رصيد لسه عند المشتركين: {m['owed']} ج"
     )
     waiting = [button(f"💰 طلبات الشحن ({m['pending']})", "a:t:next", GREEN)] if m["pending"] else []

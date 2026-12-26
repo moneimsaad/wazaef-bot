@@ -1,18 +1,13 @@
-"""The CV steps, the files, the wallet and both ways to charge it."""
+"""The CV orders, the wallet and both ways to charge it."""
 import re
-import unicodedata
 from datetime import datetime, timezone
-from io import BytesIO
 
 import pytest
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import AnswerPreCheckoutQuery, RefundStarPayment, SendDocument, SendInvoice, SendPhoto
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.methods import AnswerPreCheckoutQuery, CopyMessage, RefundStarPayment, SendDocument, SendInvoice, SendPhoto
 from aiogram.types import StarTransaction, TransactionPartnerUser, User
-from docx import Document
-from pypdf import PdfReader
 
 from jobsbot import cvmake
-from jobsbot.cvfile import files, pdf
 from jobsbot.wallet import check_stars
 
 from .conftest import ADMIN
@@ -48,9 +43,9 @@ def pressed(view):
     return {b.callback_data: b.text for row in view.reply_markup.inline_keyboard for b in row if b.callback_data}
 
 
-async def fill(user, say, tap):
+async def fill(user, say, tap, lang="ar"):
     await say(user, "/start", "/cv")
-    await tap(user, "mk:go", "mk:lang:ar")
+    await tap(user, "mk:go", f"mk:lang:{lang}", "mk:next:files")
     await say(user, *(a for a in ANSWERS if a))
     await tap(user, "mk:skip:link", "mk:skip:birth", "mk:mil:done", "mk:add:jobs")
     await say(user, "محاسب", "مكتب الأمل", "2018 - 2021", "- تسجيل القيود\n- جرد المخازن")
@@ -63,64 +58,122 @@ async def fill(user, say, tap):
     await tap(user, "mk:skip:courses", "mk:skip:summary")
 
 
-async def test_steps_then_payment_then_files(say, tap, feed, make, tg, db):
-    await fill(1, say, tap)
+def to(tg, user, kind):
+    return [c for c in tg.calls if isinstance(c, kind) and c.chat_id == user]
+
+
+async def test_order_paid_written_and_delivered(say, tap, feed, make, tg, db):
+    await say(1, "/start", "/cv")
+    assert "<s>250</s> 99 جنيه" in tg.last_view().text
+    await fill(1, say, tap, "both")
     view = tg.last_view()
-    assert "راجع الـ CV" in view.text and "&lt;جرد&gt;" in view.text and "01012345678" in view.text
+    assert "راجع بياناتك" in view.text and "&lt;جرد&gt;" in view.text and "01012345678" in view.text and "199 ج" in pressed(view)["mk:make"]
     assert view.text.index("شركة النور") < view.text.index("مكتب الأمل")  # newest work first
     await tap(1, "mk:make")
-    assert "رصيدك: 0 ج" in tg.last_view().text and "pay:top" in pressed(tg.last_view())
-    await tap(1, "mk:buy")  # nothing to pay with
-    assert not [c for c in tg.calls if isinstance(c, SendDocument)] and await db.balance(1) == 0
-
-    await db.add_stars(1, 100, 100, "c1")
+    assert "السعر: 199 ج" in tg.last_view().text and "pay:top" in pressed(tg.last_view())
+    await db.add_stars(1, 99, 99, "c1")
+    await tap(1, "mk:buy")  # not enough for both languages
+    assert not await db.cv_orders() and await db.balance(1) == 99
+    await db.add_stars(1, 101, 101, "c2")
     await tap(1, "mk:make")
-    assert "هيتبقى: 0 ج" in tg.last_view().text
-    await tap(1, "mk:buy", "mk:buy")  # a double tap pays once
-    names = [c.document.filename for c in tg.calls if isinstance(c, SendDocument)]
-    assert names == ["أحمد_محمود_السيد_CV.pdf", "أحمد_محمود_السيد_CV.docx"] * 2 and await db.balance(1) == 0
+    assert "هيتبقى: 1 ج" in tg.last_view().text
+    await tap(1, "mk:buy", "mk:buy")  # a double tap orders once
+    (order,) = await db.cv_orders()
+    n = order["id"]
+    assert await db.balance(1) == 1 and await db.cv(1) is None
+    card = [m for m in to(tg, ADMIN, type(view)) + [c for c in tg.calls if getattr(c, "chat_id", 0) == ADMIN] if "طلب جديد" in (getattr(m, "text", "") or "")][-1]
+    assert "عربي + إنجليزي" in card.text and "https://wa.me/201012345678" in str(card.reply_markup)
+    notes = to(tg, ADMIN, SendDocument)[-1].document.data.decode()
+    assert "تسجيل القيود" in notes and "جامعة عين شمس" in notes and "<جرد>" in notes
 
-    # Changing it is free for the same person, and another name is another CV.
-    await tap(1, "mk:go", "mk:edit:city")
-    await say(1, "الجيزة")
-    assert "مدفوع" in tg.last_view().text and "الجيزة" in tg.last_view().text
-    before = len(tg.calls)
-    await tap(1, "mk:make")
-    assert sum(isinstance(c, SendDocument) for c in tg.calls[before:]) == 2
-    await tap(1, "mk:edit:name")
-    await say(1, "منى علي")
-    await tap(1, "mk:make")
-    assert "رصيدك: 0 ج" in tg.last_view().text
-    await db.pool.execute("UPDATE cvs SET paid_name = 'منى علي', paid_at = now() - interval '8 days'")
-    assert not (await db.cv(1))["paid"]
+    await tap(1, f"a:o:give:{n}", f"a:o:drop!:{n}")  # not an admin
+    assert (await db.cv_order(n))["status"] == "new"
+    await tap(ADMIN, "a:o", f"a:o:start:{n}", f"a:o:start:{n}")
+    assert sum("بدأنا نكتب" in x for x in tg.sent(1)) == 1
+    await tap(ADMIN, f"a:o:send:{n}")
+    assert "ابعت الملفات الأول" in tg.alerts()[-1]
+    await tap(ADMIN, f"a:o:give:{n}")
+    await say(ADMIN, "كلام")
+    assert f"a:o:send:{n}" not in pressed(tg.last_view())
+    await feed(make.file(ADMIN, "cv.pdf"), make.file(ADMIN, "cv.docx"))
+    assert "استلمت 2 ملف" in tg.last_view().text and not to(tg, 1, CopyMessage)
+    await tap(ADMIN, f"a:o:send:{n}", f"a:o:send:{n}")
+    assert len(to(tg, 1, CopyMessage)) == 2 and f"cvfix:{n}" in pressed([c for c in tg.calls if c.__class__.__name__ == "SendMessage" and c.chat_id == 1][-1])
+    assert (await db.cv_order(n))["status"] == "done" and not await db.cv_orders()
+
+    await tap(2, f"cvfix:{n}")  # someone else's order
+    await tap(1, f"cvfix:{n}")
+    await say(1, "غيّر رقم الموبايل", "محاسب")
+    assert any("تعديل مطلوب" in x for x in tg.sent(ADMIN)) and (await db.cv_order(n))["status"] == "working"
+    await say(1, "/cv")
+    assert "بيتكتب" in tg.last_view().text
 
 
-async def test_nothing_is_paid_when_the_files_fail(say, tap, tg, db, monkeypatch):
-    await fill(1, say, tap)
-    await db.add_stars(1, 100, 100, "c1")
-
-    def broken(cv):
-        raise RuntimeError("no font")
-    monkeypatch.setattr(cvmake, "files", broken)
+async def test_files_answer_the_questions(say, tap, feed, make, tg, db):
+    await say(1, "/start", "/cv")
+    await tap(1, "mk:go", "mk:lang:en")
+    assert "الخطوة 2 من 16" in tg.last_view().text
+    await say(1, "معنديش")
+    assert "ابعت صورة أو ملف" in tg.last_view().text
+    await feed(make.file(1, "old <cv>.pdf"), make.photo(1))
+    assert "old &lt;cv&gt;.pdf" in tg.last_view().text and "استلمت <b>2</b>" in tg.last_view().text
+    await tap(1, "mk:next:files")
+    assert "بالإنجليزي" in tg.last_view().text
+    await say(1, "Ahmed Mahmoud", "Accountant")
+    await feed(make.photo(1, "late"))  # a file at another question
+    assert "اتضاف لطلبك" in tg.last_view().text and "الخطوة 5 من 16" in tg.last_view().text
+    await say(1, "01012345678", "a@b.co", "Cairo")
+    await tap(1, "mk:skip:link", "mk:skip:birth", "mk:skip:military", *(f"mk:infile:{s}" for s in ("jobs", "edu", "skills", "langs", "courses")),
+              "mk:skip:summary")
+    assert "mk:make" in pressed(tg.last_view()) and tg.last_view().text.count("موجودة في الملفات") == 5
+    await db.add_stars(1, 99, 99, "c1")
     await tap(1, "mk:buy")
-    assert "مشكلة" in tg.last_view().text and await db.balance(1) == 100
+    n = (await db.cv_orders())[0]["id"]
+    assert len(to(tg, ADMIN, SendDocument)) == 2 and len(to(tg, ADMIN, SendPhoto)) == 2 and await db.balance(1) == 0
+
+    await tap(ADMIN, f"a:o:drop:{n}")
+    assert await db.balance(1) == 0
+    await tap(ADMIN, f"a:o:drop!:{n}", f"a:o:drop!:{n}")
+    assert await db.balance(1) == 99 and any("اتلغى" in x for x in tg.sent(1))
+
+    # Without the files the same questions must be answered.
+    await tap(1, "mk:go", "mk:lang:ar")
+    await feed(make.photo(1))
+    await tap(1, "mk:nofiles:files", "mk:next:files")
+    await say(1, *(a for a in ANSWERS if a))
+    await tap(1, "mk:skip:link", "mk:skip:birth", "mk:skip:military", "mk:infile:jobs")
+    assert "الخطوة 11 من 16" in tg.last_view().text
+
+
+async def test_a_failed_delivery_keeps_the_order_open(say, tap, feed, make, tg, db):
+    await fill(1, say, tap)
+    await db.add_stars(1, 99, 99, "c1")
+    await tap(1, "mk:buy")
+    n = (await db.cv_orders())[0]["id"]
+    await tap(ADMIN, f"a:o:give:{n}")
+    await feed(make.file(ADMIN, "cv.pdf"))
+    tg.errors.append(lambda m: TelegramForbiddenError(m, "bot was blocked"))
+    await tap(ADMIN, f"a:o:send:{n}")
+    assert "موصلتش" in tg.alerts()[-1] and (await db.cv_order(n))["status"] == "working"
+    await tap(1, "delete")
+    assert (await db.cv_order(n))["data"]["name"]  # paid for, so it is still delivered
+    await tap(ADMIN, f"a:o:send:{n}")
+    assert (await db.cv_order(n))["data"] == {"lang": "ar"}  # and then forgotten
 
 
 async def test_leaving_and_coming_back(say, tap, tg, db):
     await say(1, "/start", "/cv")
-    await tap(1, "mk:go", "mk:lang:ar")
+    await tap(1, "mk:go", "mk:lang:ar", "mk:next:files")
     await say(1, "أحمد")
     assert "على الأقل اسمين" in tg.last_view().text
     await say(1, "أحمد علي", "/latest", "محاسب")  # after a command, typing is a search again
     assert (await db.cv(1))["data"].get("title") is None
     await say(1, "/cv")
     assert "mk:go" in pressed(tg.last_view())
-    await tap(1, "mk:go")
-    assert "الخطوة 3 من 15" in tg.last_view().text
-    await tap(1, "mk:skip:summary", "mk:back:phone")  # buttons of other questions
-    assert "الخطوة 3 من 15" in tg.last_view().text
+    await tap(1, "mk:go", "mk:skip:summary", "mk:back:phone")  # buttons of other questions
+    assert "الخطوة 4 من 16" in tg.last_view().text
     await tap(1, "mk:back:title")
-    assert "الخطوة 2 من 15" in tg.last_view().text and "أحمد علي" in tg.last_view().text
+    assert "الخطوة 3 من 16" in tg.last_view().text and "أحمد علي" in tg.last_view().text
     await tap(1, "mk:keep:name", "home")
     await say(1, "محاسب")
     assert (await db.cv(1))["data"].get("title") is None
@@ -130,18 +183,18 @@ async def test_leaving_and_coming_back(say, tap, tg, db):
     assert await db.cv(1) is None
 
 
-async def test_english_cv_takes_english_only(say, tap, tg, db):
-    await say(1, "/start", "/cv")
-    await tap(1, "mk:go", "mk:lang:en")
-    await say(1, "أحمد محمود")
-    assert "بالإنجليزي" in tg.last_view().text and "mk:lang:ar" in pressed(tg.last_view())
-    await say(1, "Ahmed Mahmoud")
-    assert (await db.cv(1))["step"] == "title"
-    await fill(2, say, tap)
-    await tap(2, "mk:edit:lang", "mk:lang:en")
-    assert "لسه مكتوب بالعربي" in tg.last_view().text
-    await tap(2, "mk:buy")
-    assert "ناقصه" in tg.last_view().text
+async def test_changing_answers_in_the_review(say, tap, tg, db):
+    await fill(1, say, tap)
+    await tap(1, "mk:edit", "mk:edit:city")
+    await say(1, "الجيزة")
+    assert "الجيزة" in tg.last_view().text and "mk:make" in pressed(tg.last_view())
+    await tap(1, "mk:edit:lang", "mk:lang:both")
+    assert "199" in pressed(tg.last_view())["mk:make"]
+    await tap(1, "mk:edit:edu", "mk:del:edu:0", "mk:back:edu")
+    assert "فاضل حاجة" in tg.last_view().text and "المؤهل" in tg.last_view().text
+    await db.add_stars(1, 199, 199, "c")
+    await tap(1, "mk:buy")
+    assert not await db.cv_orders() and await db.balance(1) == 199
 
 
 @pytest.mark.parametrize("step, text, good", [
@@ -150,28 +203,14 @@ async def test_english_cv_takes_english_only(say, tap, tg, db):
     ("jobs.dates", "2021 - 2023", "2021 - 2023"), ("title", "x" * 101, None), ("skills", "،،", None),
 ])
 def test_reading_answers(step, text, good):
-    value, wrong = cvmake.read(step, text, "ar")
+    value, wrong = cvmake.read(step, text)
     assert value == good and bool(wrong) == (good is None)
 
 
-FULL = {"lang": "ar", "name": "أحمد الأمير", "title": "محاسب", "phone": "01012345678", "email": "a@b.co", "city": "القاهرة",
-        "military": "exempt", "birth": "28", "jobs": [{"title": "محاسب", "company": "شركة الأمل 😀", "dates": "2020 - الآن",
-                                                      "duties": ["إدارة الحسابات الأساسية والإقفال", "x" * 900]}] * 8,
-        "edu": [{"degree": "بكالوريوس", "school": "عين شمس", "year": "2018"}], "skills": ["Excel", "تحليل مالي"],
-        "langs": ["الإنجليزية: جيد"], "courses": ["CMA"]}
-
-
-def test_files_hold_text_that_programs_can_read():
-    (_, made), (_, word) = files(FULL)
-    text = unicodedata.normalize("NFKC", " ".join(p.extract_text() for p in PdfReader(BytesIO(made)).pages))
-    for piece in ("أحمد", "الأمير", "الملخص", "الخبرة", "المؤهلات", "الأساسية", "الإقفال", "01012345678", "a@b.co", "إعفاء"):
-        assert piece in text, piece
-    doc = Document(BytesIO(word))
-    lines = [p.text for p in doc.paragraphs]
-    assert "الخبرة العملية" in lines and "إدارة الحسابات الأساسية والإقفال" in lines and not doc.tables
-    english = {**FULL, "lang": "en", "name": "Sara Ali", "title": "Nurse", "jobs": [], "summary": "Caring – calm. 😀"}
-    text = PdfReader(BytesIO(pdf(english))).pages[0].extract_text()
-    assert "Professional Summary" in text and "Work Experience" not in text and "Exempted" in text and "calm" in text
+def test_long_answers_fit_in_a_message():
+    job = {"title": "x" * 100, "company": "y" * 100, "dates": "2020", "duties": ["<" * 300] * 4}
+    data = {"lang": "ar", "name": "أ ب", "title": "محاسب", "phone": "01012345678", "jobs": [job] * 8}
+    assert "والباقي محفوظ" in cvmake.preview(data) and len(re.sub("&lt;", "<", cvmake.preview(data))) < 3000
 
 
 # ---- wallet ----
@@ -187,44 +226,44 @@ async def test_transfer_reviewed_by_the_admin(say, tap, feed, make, tg, db):
     assert "01099999999" in tg.last_view().text
     await tap(1, "pay:top")
     assert set(pressed(tg.last_view())) == {"pay:m:wallet", "pay", "home"}
-    await tap(1, "pay:m:wallet", "pay:a:wallet:100")
+    await tap(1, "pay:m:wallet", "pay:a:wallet:99")
     assert "01099999999" in tg.last_view().text
-    await tap(1, "pay:a:wallet:7", "pay:sent:wallet:100")
+    await tap(1, "pay:a:wallet:7", "pay:sent:wallet:99")
     await say(1, "01012345678", "بعتها")
     assert "صورة" in tg.last_view().text
     await feed(make.photo(1))
     card = [c for c in tg.calls if isinstance(c, SendPhoto) and c.chat_id == ADMIN][-1]
     assert card.photo == "file-u1" and "01012345678" in card.caption and "🚨" not in card.caption
     assert await db.balance(1) == 0
-    await tap(1, "pay:sent:wallet:100")
+    await tap(1, "pay:sent:wallet:99")
     assert "لسه بيتراجع" in tg.alerts()[-1]
     await tap(1, "a:t:ok:1", "a:pay")  # not an admin
     assert await db.balance(1) == 0
     await tap(ADMIN, "a:t:ok:1", "a:t:ok:1", "a:t:no:1")
-    assert await db.balance(1) == 100 and "اتراجع خلاص" in tg.alerts()[-1]
+    assert await db.balance(1) == 99 and "اتراجع خلاص" in tg.alerts()[-1]
     assert [c for c in tg.calls if isinstance(c, SendPhoto)] and "mk:make" in str([c.reply_markup for c in tg.calls if getattr(c, "chat_id", 0) == 1][-1])
 
     # The same picture again: the admin is warned, and gives another amount.
-    await tap(1, "pay:sent:wallet:200")
+    await tap(1, "pay:sent:wallet:199")
     await say(1, "01012345678")
     await feed(make.photo(1))
     await tap(ADMIN, "a:t:next")
     assert "🚨" in [c for c in tg.calls if isinstance(c, SendPhoto)][-1].caption
     await tap(ADMIN, f"a:t:other:{await last()}")
     await say(ADMIN, "كتير", "50")
-    assert await db.balance(1) == 150
-    await tap(1, "pay:sent:wallet:100")
+    assert await db.balance(1) == 149
+    await tap(1, "pay:sent:wallet:99")
     await say(1, "01012345678")
     await feed(make.photo(1, "u3"))
     await tap(ADMIN, f"a:t:no:{await last()}")
-    assert await db.balance(1) == 150 and any("متأكد" in t or "نتأكد" in t for t in tg.sent(1))
+    assert await db.balance(1) == 149 and any("متأكد" in t or "نتأكد" in t for t in tg.sent(1))
     await tap(1, "pay", "pay:log:0")
     assert "+50 ج" in tg.last_view().text
     await tap(ADMIN, "a:pay:wallet:off")
-    await tap(1, "pay:a:wallet:100")
+    await tap(1, "pay:a:wallet:99")
     assert "لسه بيتجهز" in tg.last_view().text
     await tap(1, "delete")
-    assert await db.balance(1) == 150 and not await db.pool.fetchval("SELECT count(sender) + count(photo) FROM topups")
+    assert await db.balance(1) == 149 and not await db.pool.fetchval("SELECT count(sender) + count(photo) FROM topups")
 
 
 async def test_paying_with_stars(say, tap, feed, make, tg, db, bot, settings):
@@ -232,31 +271,31 @@ async def test_paying_with_stars(say, tap, feed, make, tg, db, bot, settings):
     await tap(ADMIN, "a:pay:stars")
     await say(ADMIN, "105")
     assert "105 نجمة" in tg.last_view().text and "70" in tg.last_view().text
-    await tap(1, "pay:top", "pay:m:stars", "pay:a:stars:200")
+    await tap(1, "pay:top", "pay:m:stars", "pay:a:stars:199")
     invoice = [c for c in tg.calls if isinstance(c, SendInvoice)][-1]
-    assert invoice.currency == "XTR" and invoice.prices[0].amount == 210
+    assert invoice.currency == "XTR" and invoice.prices[0].amount == 209
     answers = lambda: [c.ok for c in tg.calls if isinstance(c, AnswerPreCheckoutQuery)]  # noqa: E731
-    await feed(make.checkout(1, invoice.payload, 210), make.checkout(1, invoice.payload, 200), make.checkout(2, invoice.payload, 210),
-               make.checkout(1, "x", 210))
+    await feed(make.checkout(1, invoice.payload, 209), make.checkout(1, invoice.payload, 199), make.checkout(2, invoice.payload, 209),
+               make.checkout(1, "x", 209))
     assert answers() == [True, False, False, False]
-    await feed(make.paid(1, invoice.payload, 210, "ch1"), make.paid(1, invoice.payload, 210, "ch1"))
-    assert await db.balance(1) == 200
+    await feed(make.paid(1, invoice.payload, 209, "ch1"), make.paid(1, invoice.payload, 209, "ch1"))
+    assert await db.balance(1) == 199
 
     # The bot missed the message of a second payment, and finds it in Telegram's list.
-    person = TransactionPartnerUser(transaction_type="invoice_payment", user=User(id=1, is_bot=False, first_name="U"), invoice_payload="stars:1:100")
+    person = TransactionPartnerUser(transaction_type="invoice_payment", user=User(id=1, is_bot=False, first_name="U"), invoice_payload="stars:1:99")
     now = datetime.now(timezone.utc)
-    tg.payments = (StarTransaction(id="ch1", amount=210, date=now, source=person.model_copy(update={"invoice_payload": invoice.payload})),
+    tg.payments = (StarTransaction(id="ch1", amount=209, date=now, source=person.model_copy(update={"invoice_payload": invoice.payload})),
                    StarTransaction(id="ch2", amount=105, date=now, source=person), StarTransaction(id="ch0", amount=5, date=now))
     await check_stars(bot, db, settings)
     await check_stars(bot, db, settings)
-    assert await db.balance(1) == 300 and await db.option("stars_seen", 0) == 3
+    assert await db.balance(1) == 298 and await db.option("stars_seen", 0) == 3
 
     entry = await db.pool.fetchval("SELECT id FROM ledger WHERE ref = 'stars:ch2'")
     await tap(ADMIN, f"a:t:back:{entry}")
-    assert await db.balance(1) == 300
+    assert await db.balance(1) == 298
     await tap(ADMIN, f"a:t:back!:{entry}", f"a:t:back!:{entry}")
     refunds = [c for c in tg.calls if isinstance(c, RefundStarPayment)]
-    assert len(refunds) == 1 and refunds[0].telegram_payment_charge_id == "ch2" and await db.balance(1) == 200
+    assert len(refunds) == 1 and refunds[0].telegram_payment_charge_id == "ch2" and await db.balance(1) == 199
 
 
 async def test_a_refused_refund_changes_nothing(say, tap, tg, db, bot, monkeypatch):
@@ -278,5 +317,5 @@ async def test_support_and_terms(say, tap, tg):
 def test_no_dark_symbols():
     import jobsbot
     from pathlib import Path
-    for name in ("cvmake.py", "wallet.py"):
+    for name in ("cvmake.py", "wallet.py", "orders.py"):
         assert not re.search("[➕➖✖✔]", (Path(jobsbot.__file__).parent / name).read_text(encoding="utf-8"))

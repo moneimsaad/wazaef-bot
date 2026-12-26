@@ -44,6 +44,7 @@ COMMANDS = [
     BotCommand(command="experience", description="سنين الخبرة"),
     BotCommand(command="work", description="نوع الشغل"),
     BotCommand(command="cv", description="اطلب CV احترافي"),
+    BotCommand(command="orders", description="طلباتي، واستلام الـ CV تاني"),
     BotCommand(command="wallet", description="محفظتي وشحن الرصيد"),
     BotCommand(command="setup", description="ضبط الحساب خطوة بخطوة"),
     BotCommand(command="settings", description="الإعدادات"),

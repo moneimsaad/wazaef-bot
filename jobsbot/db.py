@@ -256,7 +256,8 @@ class Database:
         row = await self.pool.fetchrow(
             """SELECT o.*, u.name, u.username, to_char(o.created_at AT TIME ZONE 'Africa/Cairo', 'DD/MM HH24:MI') AS day
                FROM cv_orders o LEFT JOIN users u ON u.id = o.user_id WHERE o.id = $1""", order_id)
-        return {**row, "data": json.loads(row["data"]), "result": json.loads(row["result"])} if row else None
+        return {**row, "data": json.loads(row["data"]), "result": json.loads(row["result"]),
+                "files": json.loads(row["files"])} if row else None
 
     async def cv_orders(self, user_id: int | None = None, limit: int = 20) -> list[asyncpg.Record]:
         """The user's own, newest first, or everyone's open ones, oldest first."""
@@ -272,12 +273,16 @@ class Database:
             """UPDATE cv_orders SET status = $3, done_at = CASE WHEN $3 = 'done' THEN now() END
                WHERE id = $1 AND status = ANY($2) RETURNING true""", order_id, list(old), new))
 
-    async def order_file(self, order_id: int, file: list[int] | None) -> int:
+    async def order_file(self, order_id: int, file: dict | None) -> int:
         """Add a finished file to an open order, or start over with None. Returns how many there are."""
         return await self.pool.fetchval(
             """UPDATE cv_orders SET result = CASE WHEN $2::jsonb IS NULL THEN '[]' ELSE result || $2::jsonb END
                WHERE id = $1 AND status IN ('new', 'working') RETURNING jsonb_array_length(result)""",
             order_id, None if file is None else json.dumps([file])) or 0
+
+    async def keep_files(self, order_id: int) -> None:
+        """What was delivered stays with the order, also while a change to it is written."""
+        await self.pool.execute("UPDATE cv_orders SET files = result WHERE id = $1", order_id)
 
     async def cancel_order(self, order_id: int) -> asyncpg.Record | None:
         """Cancel an open order and give its price back to the balance. None when it is not open."""
@@ -294,7 +299,7 @@ class Database:
     async def forget_orders(self) -> None:
         """Finished orders of deleted accounts keep no personal data."""
         await self.pool.execute(
-            """UPDATE cv_orders o SET data = jsonb_build_object('lang', data->'lang'), result = '[]'
+            """UPDATE cv_orders o SET data = jsonb_build_object('lang', data->'lang'), result = '[]', files = '[]'
                WHERE status IN ('done', 'cancelled') AND data ? 'name' AND NOT EXISTS (SELECT 1 FROM users WHERE id = o.user_id)""")
 
     # ---- wallet ----

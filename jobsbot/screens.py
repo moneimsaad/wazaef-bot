@@ -27,7 +27,7 @@ SEARCH = "🔍 ابحث عن شغلك..."
 
 LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "📝 إضافة تخصص", "⚙️ الإعدادات"
 TODAY, CV = "📋 ملخص اليوم", "🔥 إحنا هنقدّملك (قريبًا)"
-MAKE, WALLET = "📄 CV احترافي", "💎 محفظتي"
+MAKE, WALLET, MY = "📄 CV احترافي", "💎 محفظتي", "📦 طلباتي"
 SAVED, APPLIED, PLACE = "⭐ المحفوظة", "📮 تقديماتي", "📍 المحافظة"
 WORK, EXP = "🕒 نوع الشغل", "📈 الخبرة"
 
@@ -48,6 +48,7 @@ HELP = (
     "/work نوع الشغل\n"
     "/setup ضبط الحساب خطوة بخطوة\n"
     "/cv اطلب CV احترافي\n"
+    "/orders طلباتي، واستلام الـ CV تاني\n"
     "/wallet محفظتي وشحن الرصيد\n"
     "/paysupport مشكلة في الدفع\n"
     "/terms شروط الدفع\n"
@@ -161,6 +162,7 @@ def footer(topics: set[str], back: str) -> list[list[Button]]:
 
 async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> View:
     user, topics = await db.user(user_id), await db.topics(user_id)
+    mine = [button(MY, "my")] if not topics and await db.cv_orders(user_id, 1) else []  # came for a CV only
     if not topics and user["setup"] is not None:
         return (
             f"<b>أهلًا {escape(name)} 👋</b>\n\n"
@@ -168,14 +170,14 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
             "<b>⚡ فعّل حسابك في 5 خطوات سريعة:</b>\n"
             "🎯 تخصصك\n📍 محافظتك\n📈 سنين خبرتك\n🕒 نوع الشغل\n🔔 الإشعارات\n\n"
             "الأولى بس هي الأساسية، والباقي تقدر تعديه. وكله بيتعدل بعدين في أي وقت.",
-            keyboard([button("🚀 يلا نبدأ", "setup", GREEN)], [button("❓ إزاي البوت بيشتغل", "help")]),
+            keyboard([button("🚀 يلا نبدأ", "setup", GREEN)], mine, [button("❓ إزاي البوت بيشتغل", "help")]),
         )
     if not topics:
         return (
             f"<b>أهلًا {escape(name)} 👋</b>\n\n"
             "هنا بتوصلك وظايف مصر اللي في تخصصك بس، أول ما تنزل، ومجانًا.\n\n"
             "محتاج منك حاجة واحدة: تختار تخصصك.\n\n" + SEARCH_TIP,
-            keyboard([button(SEARCH, "find", BLUE)], [button("🚀 اختار تخصصك", "sec", BLUE)], [button("❓ إزاي البوت بيشتغل", "help")]),
+            keyboard([button(SEARCH, "find", BLUE)], [button("🚀 اختار تخصصك", "sec", BLUE)], mine, [button("❓ إزاي البوت بيشتغل", "help")]),
         )
     active = user["state"] == "active"
     received = await db.received(user_id)
@@ -196,7 +198,7 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
         [first],
         [button(CV, "cv", GREEN)],
         [button(MAKE, "mk"), button(WALLET, "pay")],
-        [button(TODAY, "today")],
+        [button(TODAY, "today"), button(MY, "my")],
         [button(MINE, "mine"), button(ADD, "sec")],
         [button(SAVED, "saved"), button(APPLIED, "applied")],
         [button(PLACE, "pl"), button(EXP, "exp")],
@@ -235,7 +237,7 @@ async def settings_screen(user_id: int, db: Database, admin: bool = False) -> Vi
 
 def delete_screen() -> View:
     return (
-        "<b>🗑 حذف بياناتك</b>\n\nهنمسح حسابك واختياراتك والوظايف المحفوظة وتقديماتك والـ CV وسجل اللي وصلك. مفيش رجوع في الخطوة دي. رصيدك وسجل الدفع بيفضلوا محفوظين، وطلب الـ CV المفتوح بيفضل لحد ما يتسلم.\n\n"
+        "<b>🗑 حذف بياناتك</b>\n\nهنمسح حسابك واختياراتك والوظايف المحفوظة وتقديماتك وطلبات الـ CV وملفاتها وسجل اللي وصلك. مفيش رجوع في الخطوة دي. رصيدك وسجل الدفع بيفضلوا محفوظين، وطلب الـ CV المفتوح بيفضل لحد ما يتسلم.\n\n"
         "لو عايز توقف الرسايل بس، استخدم «إيقاف الوظايف».",
         keyboard([button("🗑 أيوه، امسح كل حاجة", "delete", RED)], [button("🔙 لا، ارجع", "set")]),
     )

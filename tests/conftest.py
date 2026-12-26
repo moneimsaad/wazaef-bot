@@ -7,7 +7,7 @@ import asyncpg
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, CopyMessage, EditMessageText, GetChatMember, GetMe, GetMyStarBalance, GetStarTransactions, GetUpdates, SendMessage, SendPhoto
+from aiogram.methods import AnswerCallbackQuery, CopyMessage, EditMessageText, GetChatMember, GetMe, GetMyStarBalance, GetStarTransactions, GetUpdates, SendDocument, SendMessage, SendPhoto
 from aiogram.types import Chat, ChatMemberLeft, ChatMemberMember, Message, StarAmount, StarTransactions, Update, User
 
 from jobsbot.config import Settings
@@ -52,7 +52,7 @@ class FakeTelegram(BaseSession):
             return StarAmount(amount=70)
         if isinstance(method, GetStarTransactions):
             return StarTransactions(transactions=list(self.payments[method.offset or 0:]))
-        if self.errors and isinstance(method, (SendMessage, CopyMessage)):
+        if self.errors and isinstance(method, (SendMessage, CopyMessage, SendDocument)):
             error = self.errors.pop(0)
             if error:
                 raise error(method)

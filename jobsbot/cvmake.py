@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, Message
 
 from .config import Settings
 from .db import Database
-from .screens import BLUE, GREEN, RED, View, button, keyboard, rows_of
+from .screens import BLUE, GREEN, MY, RED, View, button, keyboard, rows_of
 from .telegram import ack, show
 
 PRICES = {"ar": 99, "en": 99, "both": 199}  # Egyptian pounds
@@ -190,10 +190,11 @@ def intro(cv: dict | None, orders: list) -> View:
     if orders:
         text += "\n\n<b>📦 طلباتك</b>\n" + "\n".join(
             f"طلب #{o['id']} • {LANGS[o['lang']]} • {STATUS[o['status']]}" for o in orders)
+    mine = [button(MY, "my")] if orders else []
     if cv is None:
-        return text, keyboard([button("🚀 اطلب الـ CV بتاعك دلوقتي" if not orders else "🆕 طلب جديد", "mk:go", GREEN)], [HOME])
+        return text, keyboard([button("🚀 اطلب الـ CV بتاعك دلوقتي" if not orders else "🆕 طلب جديد", "mk:go", GREEN)], mine, [HOME])
     go = button("👁 راجع طلبك" if cv["data"].get("done") else "▶️ كمّل من مكان ما وقفت", "mk:go", GREEN)
-    return text, keyboard([go], [button("🆕 ابدأ من الأول", "mk:new"), HOME])
+    return text, keyboard([go], mine, [button("🆕 ابدأ من الأول", "mk:new"), HOME])
 
 
 def head(step: str, data: dict) -> str:
@@ -287,8 +288,8 @@ def ready(cv: dict | None) -> bool:
 def placed(order: int, top: str = "") -> View:
     return (f"{top}<b>✅ طلبك #{order} وصل لفريق العمل</b>\n\n"
             "الفريق هيراجع بياناتك ويكتب الـ CV باحتراف، وهيوصلك هنا في البوت أول ما يخلص. "
-            "ولو احتجنا أي تفاصيل هنكلمك.\n\nتابع حالة طلبك من /cv",
-            keyboard([button("📦 طلباتي", "mk"), HOME]))
+            "ولو احتجنا أي تفاصيل هنكلمك.\n\nتابع حالة طلبك من «📦 طلباتي».",
+            keyboard([button(MY, "my"), HOME]))
 
 
 # ---- the flow ----

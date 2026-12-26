@@ -96,9 +96,9 @@ async def test_order_paid_written_and_delivered(say, tap, feed, make, tg, db):
     await say(ADMIN, "كلام")
     assert f"a:o:send:{n}" not in pressed(tg.last_view())
     await feed(make.file(ADMIN, "cv.pdf"), make.file(ADMIN, "cv.docx"))
-    assert "استلمت 2 ملف" in tg.last_view().text and not to(tg, 1, CopyMessage)
+    assert "استلمت 2 ملف" in tg.last_view().text and not to(tg, 1, SendDocument)
     await tap(ADMIN, f"a:o:send:{n}", f"a:o:send:{n}")
-    assert len(to(tg, 1, CopyMessage)) == 2 and f"cvfix:{n}" in pressed([c for c in tg.calls if c.__class__.__name__ == "SendMessage" and c.chat_id == 1][-1])
+    assert [c.document for c in to(tg, 1, SendDocument)] == ["file-cv.pdf", "file-cv.docx"] and f"cvfix:{n}" in pressed([c for c in tg.calls if c.__class__.__name__ == "SendMessage" and c.chat_id == 1][-1])
     assert (await db.cv_order(n))["status"] == "done" and not await db.cv_orders()
 
     await tap(2, f"cvfix:{n}")  # someone else's order
@@ -106,7 +106,28 @@ async def test_order_paid_written_and_delivered(say, tap, feed, make, tg, db):
     await say(1, "غيّر رقم الموبايل", "محاسب")
     assert any("تعديل مطلوب" in x for x in tg.sent(ADMIN)) and (await db.cv_order(n))["status"] == "working"
     await say(1, "/cv")
-    assert "بيتكتب" in tg.last_view().text
+    assert "بيتكتب" in tg.last_view().text and "my" in pressed(tg.last_view())
+
+    # Lost the files: they come again, also while the change is written, but never to someone else.
+    await tap(ADMIN, f"a:o:give:{n}")
+    await tap(2, "my", f"my:{n}", f"my:get:{n}")
+    assert "لسه معندكش طلبات" in tg.last_view().text and not to(tg, 2, SendDocument)
+    await say(1, "/orders")
+    assert f"my:{n}" in pressed(tg.last_view())
+    await tap(1, f"my:{n}")
+    assert "النسخة اللي فاتت" in tg.last_view().text and "عايز تعديل" not in str(pressed(tg.last_view()))
+    await tap(1, f"my:get:{n}")
+    assert len(to(tg, 1, SendDocument)) == 4
+    await feed(make.file(ADMIN, "new.pdf"))
+    await tap(ADMIN, f"a:o:send:{n}")
+    await tap(1, f"my:get:{n}")
+    assert [c.document for c in to(tg, 1, SendDocument)][4:] == ["file-new.pdf"] * 2 and f"cvfix:{n}" in pressed(tg.last_view())
+    tg.errors.append(lambda m: TelegramBadRequest(m, "wrong file identifier"))
+    await tap(1, f"my:get:{n}")
+    assert "مقدرتش أبعت" in tg.sent(1)[-1]
+    await db.pool.execute("UPDATE cv_orders SET files = '[[999, 5]]'")  # of an older version
+    await tap(1, f"my:get:{n}", "home")
+    assert to(tg, 1, CopyMessage)[-1].message_id == 5 and "my" in pressed(tg.last_view())
 
 
 async def test_files_answer_the_questions(say, tap, feed, make, tg, db):
@@ -158,7 +179,7 @@ async def test_a_failed_delivery_keeps_the_order_open(say, tap, feed, make, tg, 
     await tap(1, "delete")
     assert (await db.cv_order(n))["data"]["name"]  # paid for, so it is still delivered
     await tap(ADMIN, f"a:o:send:{n}")
-    assert (await db.cv_order(n))["data"] == {"lang": "ar"}  # and then forgotten
+    assert (await db.cv_order(n))["data"] == {"lang": "ar"} and not (await db.cv_order(n))["files"]  # and then forgotten
 
 
 async def test_leaving_and_coming_back(say, tap, tg, db):

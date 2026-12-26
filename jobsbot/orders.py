@@ -5,13 +5,14 @@ from html import escape
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command
 from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardButton, Message
 
 from .admin import IsAdmin
 from .config import Settings
 from .cvmake import HOME, LANGS, STATUS, Waiting, details, file_of, preview
 from .db import Database
-from .screens import BLUE, GREEN, RED, View, button, keyboard
+from .screens import BLUE, GREEN, MY, RED, View, button, keyboard
 from .telegram import ack, show
 
 log = logging.getLogger(__name__)
@@ -84,6 +85,46 @@ async def tell(user_id: int, text: str, bot: Bot, *rows: list) -> bool:
         return False
 
 
+async def send_files(user_id: int, files: list, bot: Bot) -> None:
+    for file in files:
+        if isinstance(file, list):  # delivered by an older version: [chat, message]
+            await bot.copy_message(user_id, *file)
+        elif file["kind"] == "photo":
+            await bot.send_photo(user_id, file["id"])
+        else:
+            await bot.send_document(user_id, file["id"])
+
+
+# ---- the user's own orders ----
+
+async def my_orders(user_id: int, db: Database) -> View:
+    orders = await db.cv_orders(user_id)
+    if not orders:
+        return ("<b>📦 طلباتي</b>\n\nلسه معندكش طلبات. أول ما تطلب CV هتلاقيه هنا، وترجعله في أي وقت.",
+                keyboard([button("📄 اطلب CV احترافي", "mk", GREEN)], [HOME]))
+    return "<b>📦 طلباتي</b>\n\nدوس على الطلب تشوف حالته، أو تستلم الـ CV تاني.", keyboard(
+        *([button(f"#{o['id']} • {LANGS[o['lang']]} • {STATUS[o['status']]}", f"my:{o['id']}", GREEN if o["status"] == "done" else None)]
+          for o in orders),
+        [button("🆕 طلب جديد", "mk"), HOME])
+
+
+def my_order(o: dict) -> View:
+    number = o["id"]
+    text = (f"<b>📄 طلب CV #{number}</b>\n\nالحالة: <b>{STATUS[o['status']]}</b>\nاللغة: {LANGS[o['data']['lang']]}\n"
+            f"السعر: {o['price']} ج\nالتاريخ: {o['day']}\n\n")
+    has_files = bool(o["files"]) and o["status"] != "cancelled"
+    if o["status"] == "cancelled":
+        text += "الطلب اتلغى، وتمنه رجع لرصيدك."
+    elif o["status"] in OPEN:
+        text += "الفريق شغال على التعديل. تقدر تستلم النسخة اللي فاتت لحد ما يخلص." if has_files else "أول ما يخلص هيوصلك هنا في البوت."
+    else:
+        text += "الـ CV محفوظ عندنا، واستلمه تاني وقت ما تحب."
+    return text, keyboard(
+        [button("📥 ابعتلي الـ CV", f"my:get:{number}", GREEN)] if has_files else [],
+        [button("✏️ عايز تعديل", f"cvfix:{number}")] if o["status"] == "done" else [],
+        [button("🔙 طلباتي", "my"), HOME])
+
+
 async def deliver(o: dict, bot: Bot, db: Database) -> str:
     """Send the finished files on. The order is done only when they all arrived."""
     if not o["result"]:
@@ -91,14 +132,14 @@ async def deliver(o: dict, bot: Bot, db: Database) -> str:
     if not await db.move_order(o["id"], OPEN, "done"):  # first, so that a double tap sends once
         return "الطلب ده اتقفل خلاص."
     try:
-        for chat_id, message_id in o["result"]:
-            await bot.copy_message(o["user_id"], chat_id, message_id)
+        await send_files(o["user_id"], o["result"], bot)
     except TelegramAPIError as e:
         log.warning("order %s was not delivered: %s", o["id"], e)
         await db.move_order(o["id"], ("done",), "working")
         return "❌ الملفات موصلتش. ممكن المشترك يكون حظر البوت. كلّمه واتساب، والطلب لسه مفتوح."
-    await tell(o["user_id"], f"<b>🎉 الـ CV بتاعك جاهز</b>\n\nطلب #{o['id']} فوق، من شغل فريقنا مخصوص ليك.\n\nقدّم بيه وإنت واثق، وبالتوفيق! 🚀", bot,
-               [button("✏️ عايز تعديل", f"cvfix:{o['id']}")], [button("🆕 أحدث الوظايف", "latest"), HOME])
+    await db.keep_files(o["id"])
+    await tell(o["user_id"], f"<b>🎉 الـ CV بتاعك جاهز</b>\n\nطلب #{o['id']} فوق، من شغل فريقنا مخصوص ليك.\n\nقدّم بيه وإنت واثق، وبالتوفيق! 🚀\n\nلو ضاع منك في أي وقت، هتلاقيه في «📦 طلباتي».", bot,
+               [button("✏️ عايز تعديل", f"cvfix:{o['id']}")], [button(MY, "my"), HOME])
     await db.forget_orders()
     return f"✅ طلب #{o['id']} اتسلم للمشترك."
 
@@ -121,8 +162,8 @@ def build_orders_router() -> Router:
     @admin.message(Waiting("give"))
     async def finished_file(message: Message, db: Database, waiting: str):
         number = int(waiting.split(":")[1])
-        if file_of(message):
-            count = await db.order_file(number, [message.chat.id, message.message_id])
+        if file := file_of(message):
+            count = await db.order_file(number, file)
         else:
             count = len((await db.cv_order(number))["result"])
         text, markup = giving(number, count)
@@ -167,6 +208,36 @@ def build_orders_router() -> Router:
             view = order_card(await db.cv_order(o["id"]))
         await ack(query, note, alert=bool(note) and note.startswith(("❌", "الطلب", "ابعت")))
         await show(query, bot, *view)
+
+    @router.message(Command("orders"))
+    async def orders(message: Message, db: Database):
+        await db.user(message.from_user.id)
+        text, markup = await my_orders(message.from_user.id, db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+    @router.callback_query(F.data.regexp(r"^my(:(get:)?\d{1,18})?$"))
+    async def mine(query: CallbackQuery, bot: Bot, db: Database):
+        uid, parts = query.from_user.id, query.data.split(":")
+        await db.user(uid)
+        await db.wait_for(uid, None)
+        o = await db.cv_order(int(parts[-1])) if len(parts) > 1 else None
+        if o is None or o["user_id"] != uid:
+            await ack(query)
+            await show(query, bot, *await my_orders(uid, db))
+        elif len(parts) == 2 or not o["files"] or o["status"] == "cancelled":
+            await ack(query)
+            await show(query, bot, *my_order(o))
+        else:
+            await ack(query, "📥 بيتبعت دلوقتي")
+            try:
+                await send_files(uid, o["files"], bot)
+            except TelegramAPIError as e:
+                log.warning("the files of order %s were not sent again: %s", o["id"], e)
+                await tell(uid, "⚠️ مقدرتش أبعت الملف دلوقتي. جرّب تاني بعد شوية، ولو فضل كده ابعتلنا من /paysupport", bot,
+                           [button("🔙 طلباتي", "my"), HOME])
+                return
+            await tell(uid, f"📄 الـ CV بتاعك من طلب #{o['id']} فوق.", bot,
+                       [button("✏️ عايز تعديل", f"cvfix:{o['id']}")] if o["status"] == "done" else [], [button("🔙 طلباتي", "my"), HOME])
 
     # ---- the user asks for a change after delivery ----
 

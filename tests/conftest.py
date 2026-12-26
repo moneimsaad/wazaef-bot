@@ -146,9 +146,9 @@ class Factory:
             "id": str(self.n), "from": {"id": user, "is_bot": False, "first_name": "U"},
             "chat_instance": "1", "data": data, "message": m}})
 
-    def photo(self, user, uid="u1"):
+    def photo(self, user, uid="u1", **extra):
         size = {"file_id": f"file-{uid}", "file_unique_id": uid, "width": 9, "height": 9}
-        return Update.model_validate({"update_id": self.n + 1, "message": self._message({"id": user, "type": "private"}, user, photo=[size])})
+        return Update.model_validate({"update_id": self.n + 1, "message": self._message({"id": user, "type": "private"}, user, **extra, photo=[size])})
 
     def file(self, user, name):
         doc = {"file_id": f"file-{name}", "file_unique_id": name, "file_name": name}

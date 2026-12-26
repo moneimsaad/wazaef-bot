@@ -331,15 +331,11 @@ class Database:
                 "INSERT INTO topups (user_id, method, amount, for_cv) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id",
                 user_id, method, amount, for_cv)
 
-    async def topup_sender(self, topup_id: int, sender: str) -> bool:
+    async def send_topup(self, topup_id: int, sender: str | None, photo: str | None = None, photo_uid: str | None = None) -> bool:
+        """The sender or a picture is enough: the request waits for the admin now."""
         return bool(await self.pool.fetchval(
-            "UPDATE topups SET sender = $2 WHERE id = $1 AND status = 'open' RETURNING true", topup_id, sender))
-
-    async def topup_photo(self, topup_id: int, photo: str, photo_uid: str) -> bool:
-        """The request is complete: it waits for the admin now."""
-        return bool(await self.pool.fetchval(
-            """UPDATE topups SET photo = $2, photo_uid = $3, status = 'pending'
-               WHERE id = $1 AND status = 'open' RETURNING true""", topup_id, photo, photo_uid))
+            """UPDATE topups SET sender = $2, photo = $3, photo_uid = $4, status = 'pending'
+               WHERE id = $1 AND status = 'open' RETURNING true""", topup_id, sender, photo, photo_uid))
 
     async def topup(self, topup_id: int) -> asyncpg.Record | None:
         return await self.pool.fetchrow(

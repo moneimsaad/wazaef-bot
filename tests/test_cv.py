@@ -229,9 +229,9 @@ async def test_transfer_reviewed_by_the_admin(say, tap, feed, make, tg, db):
     await tap(1, "pay:m:wallet", "pay:a:wallet:99")
     assert "01099999999" in tg.last_view().text
     await tap(1, "pay:a:wallet:7", "pay:a:wallet:99")
-    await say(1, "01012345678")
-    assert "صورة" in tg.last_view().text
-    await feed(make.photo(1))
+    await say(1, "حوّلت خلاص")
+    assert "ابعت الرقم" in tg.last_view().text and not await db.next_topup()
+    await feed(make.photo(1, caption="من 01012345678"))
     card = [c for c in tg.calls if isinstance(c, SendPhoto) and c.chat_id == ADMIN][-1]
     assert card.photo == "file-u1" and "01012345678" in card.caption and "🚨" not in card.caption
     assert await db.balance(1) == 0
@@ -361,6 +361,7 @@ async def test_paying_for_a_cv_places_the_order(say, tap, feed, make, tg, db):
     assert "المطلوب: <b>149 جنيه" in tg.last_view().text and "pay:cv:wallet" in pressed(tg.last_view())
     await tap(1, "pay:cv:wallet")
     assert "149 جنيه" in tg.last_view().text and "01099999999" in tg.last_view().text
+    assert len(re.findall(r"01\d{9}", tg.last_view().text)) == 1  # no other number to transfer to by mistake
     await feed(make.photo(1))
     assert "لوحده" in tg.sent(1)[-1] and not await db.cv_orders()
     card = to(tg, ADMIN, SendPhoto)[-1]
@@ -408,3 +409,18 @@ async def test_stars_for_a_cv_place_the_order(say, tap, feed, make, tg, db):
                make.checkout(1, invoice.payload, 99))
     assert [c.ok for c in tg.calls if isinstance(c, AnswerPreCheckoutQuery)] == [True, False]  # nothing is due any more
     assert len(await db.cv_orders()) == 1 and await db.balance(1) == 0
+
+
+@pytest.mark.parametrize("method, wrong, text, kept", [
+    ("wallet", "010123", "من ٠١٠ ١٢٣٤ ٥٦٧٨", "01012345678"), ("instapay", "تم", "someone@instapay", "someone@instapay")])
+async def test_the_sender_alone_is_enough(say, tap, tg, db, method, wrong, text, kept):
+    await db.set_pay_to(method, "01099999999")
+    await fill(1, say, tap)
+    await tap(1, "mk:make", f"pay:cv:{method}")
+    await say(1, wrong)
+    assert not await db.next_topup()
+    await say(1, text)
+    t = await db.next_topup()
+    assert t["sender"] == kept and not to(tg, ADMIN, SendPhoto) and any("طلب شحن" in x and kept in x for x in tg.sent(ADMIN))
+    await tap(ADMIN, "a:t:next", f"a:t:ok:{t['id']}")
+    assert len(await db.cv_orders()) == 1

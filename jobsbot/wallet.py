@@ -127,8 +127,7 @@ def transfer_screen(method: str, amount: int, account: str, back: str) -> View:
     return (
         f"<b>{METHODS[method]}</b>\n\n"
         f"1️⃣ حوّل <b>{amount} جنيه</b> على {where}:\n<code>{escape(account)}</code>\n\n"
-        "2️⃣ ابعت صورة شاشة التحويل هنا، وبس كده! 📸\n\n"
-        "<i>لو الرقم أو الاسم اللي حوّلت منه مش باين في الصورة، اكتبه معاها.</i>",
+        f"2️⃣ بعد التحويل {PROOF[method]}",
         keyboard([InlineKeyboardButton(text="📋 انسخ الرقم" if method == "wallet" else "📋 انسخ الحساب",
                                        copy_text=CopyTextButton(text=account))],
                  [InlineKeyboardButton(text="🏦 افتح إنستاباي", url=link)] if link else [],
@@ -136,6 +135,8 @@ def transfer_screen(method: str, amount: int, account: str, back: str) -> View:
     )
 
 
+PROOF = {"wallet": "ابعت الرقم اللي حوّلت منه، أو صورة شاشة التحويل.",
+         "instapay": "ابعت اسمك أو عنوان إنستاباي اللي حوّلت منه، أو صورة شاشة التحويل."}
 CANCEL = keyboard([button("❌ إلغاء", "pay"), HOME])
 
 
@@ -167,7 +168,7 @@ def topup_card(t) -> tuple[str, object]:
         + ("📄 دفع طلب CV: أول ما توافق، الطلب هيتبعتلك لوحده\n" if t["for_cv"] else "")
         + (f"حوّل من: <code>{escape(t['sender'])}</code>\n" if t["sender"] else "") +
         f"الوقت: {t['day']} • شحنات قبل كده: {t['approved']}{warn}\n\n"
-        "<i>اتأكد إن الفلوس وصلت عندك فعلًا، مش من الصورة بس.</i>",
+        "<i>اتأكد إن الفلوس وصلت عندك فعلًا قبل ما توافق.</i>",
         keyboard([button(f"✅ وصلت، ضيف {t['amount']} ج", f"a:t:ok:{t['id']}", GREEN)],
                  [button("✏️ مبلغ تاني", f"a:t:other:{t['id']}"), button("❌ رفض", f"a:t:no:{t['id']}", RED)]),
     )
@@ -175,7 +176,10 @@ def topup_card(t) -> tuple[str, object]:
 
 async def send_topup(admin_id: int, t, bot: Bot) -> None:
     text, markup = topup_card(t)
-    await bot.send_photo(admin_id, t["photo"], caption=text, reply_markup=markup, parse_mode="HTML")
+    if t["photo"]:
+        await bot.send_photo(admin_id, t["photo"], caption=text, reply_markup=markup, parse_mode="HTML")
+    else:
+        await bot.send_message(admin_id, text, reply_markup=markup, parse_mode="HTML")
 
 
 async def pay_panel(bot: Bot, db: Database) -> View:
@@ -304,19 +308,21 @@ def build_wallet_router() -> Router:
             await db.wait_for(uid, None)
             await message.answer("✅ رسالتك وصلت للإدارة، وهيردوا عليك.", reply_markup=keyboard([button("💎 محفظتي", "pay"), HOME]))
         elif what in ("photo", "sender"):  # "sender": asked by an older version
-            if sender := " ".join((message.text or message.caption or "").split())[:60]:
-                await db.topup_sender(int(raw_id), sender)
-            if not message.photo:
-                await message.answer("📸 محتاج صورة شاشة التحويل. ابعتها كصورة، مش كملف.", reply_markup=CANCEL)
-                return
-            best = message.photo[-1]
+            t = await db.topup(int(raw_id))
+            sender = " ".join((message.text or message.caption or "").split())[:60] or None
+            photo = message.photo[-1] if message.photo else None
+            if t and not photo:  # a wallet has a number, InstaPay a name or an address
+                sender = read_account("wallet", sender or "") if t["method"] == "wallet" else sender if len(sender or "") >= 5 else None
+                if sender is None:
+                    await message.answer(PROOF[t["method"]], reply_markup=CANCEL)
+                    return
             await db.wait_for(uid, None)
-            if not await db.topup_photo(int(raw_id), best.file_id, best.file_unique_id):
+            if not await db.send_topup(int(raw_id), sender, photo and photo.file_id, photo and photo.file_unique_id):
                 return
             t = await db.topup(int(raw_id))
             after = "طلب الـ CV هيتبعت للفريق لوحده" if t["for_cv"] else "الرصيد هيتضاف"
             await message.answer(
-                f"✅ <b>استلمنا صورة التحويل</b>\n\nهنراجعها، وأول ما تتأكد {after} وهتوصلك رسالة هنا. مش محتاج تعمل حاجة تانية.",
+                f"✅ <b>استلمنا بيانات التحويل</b>\n\nهنراجعها، وأول ما نتأكد {after} وهتوصلك رسالة هنا. مش محتاج تعمل حاجة تانية.",
                 parse_mode="HTML", reply_markup=keyboard([button("💎 محفظتي", "pay"), HOME]))
             for admin_id in settings.admin_ids:
                 try:
@@ -468,8 +474,10 @@ def build_admin_part(parent: Router) -> None:
         else:
             result = await decide(uid, int(raw_id), t["amount"] if action == "ok" else 0, bot, db, settings)
             await ack(query, result)
-        if isinstance(query.message, Message) and query.message.photo:
+        if t and isinstance(query.message, Message):
+            text = f"{topup_card(t)[0]}\n\n<b>{result}</b>"
             try:
-                await query.message.edit_caption(caption=f"{topup_card(t)[0]}\n\n<b>{result}</b>", parse_mode="HTML")
+                await (query.message.edit_caption(caption=text, parse_mode="HTML") if query.message.photo
+                       else query.message.edit_text(text, parse_mode="HTML"))
             except TelegramAPIError as e:
                 log.info("card not changed: %s", e)

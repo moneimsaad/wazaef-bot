@@ -21,7 +21,7 @@ from .polling import Poller
 from .sender import Sender
 from .taxonomy import Taxonomy
 from .telegram import tell_admins
-from .wallet import check_stars
+from .wallet import PAY_TO, check_stars
 from .web import WebReader
 
 log = logging.getLogger("jobsbot")
@@ -99,6 +99,7 @@ async def main() -> None:
         await db.migrate()
         db.admins = settings.admin_ids
         await db.seed_links(GROUPS)
+        await db.seed_pay_to(PAY_TO)
         if moved := await db.apply_merges(taxonomy):
             log.info("moved the choices of %s users to merged specialties", moved)
 

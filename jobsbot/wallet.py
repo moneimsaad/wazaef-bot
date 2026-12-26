@@ -31,6 +31,8 @@ SHORT = {"wallet": "محفظة", "instapay": "إنستاباي"}
 KINDS = {"cash": "شحن بتحويل", "stars": "شحن بالنجوم", "cv": "طلب CV", "refund": "نجوم رجعتلك", "back": "رجوع تمن CV"}
 STARS = "stars"  # option: how many Stars buy 100 pounds of balance. 0 = off
 PAGE = 10
+# Used on the first start only. After that the admin panel decides: a changed or stopped account stays so.
+PAY_TO = {"wallet": "01159761059", "instapay": "moneimbadr1@instapay https://ipn.eg/S/moneimbadr1/instapay/5NXDKn"}
 HOME = button("🏠 الرئيسية", "home")
 SUPPORT = "🙋 اكتب مشكلتك في رسالة واحدة، وهتوصل للإدارة ويردوا عليك."
 TERMS = (

@@ -316,6 +316,12 @@ class Database:
         if account:
             await self.pool.execute("INSERT INTO pay_to VALUES ($1, $2)", method, account)
 
+    async def seed_pay_to(self, accounts: dict[str, str]) -> None:
+        """Once in the life of a database, and never over what the admin entered."""
+        async with self.pool.acquire() as con, con.transaction():
+            if await con.fetchval("INSERT INTO options VALUES ('pay_seeded', 1) ON CONFLICT DO NOTHING RETURNING true"):
+                await con.executemany("INSERT INTO pay_to VALUES ($1, $2) ON CONFLICT DO NOTHING", list(accounts.items()))
+
     async def open_topup(self, user_id: int, method: str, amount: int) -> int | None:
         """Start a request in place of an unfinished one. None while another waits for the admin."""
         async with self.pool.acquire() as con, con.transaction():

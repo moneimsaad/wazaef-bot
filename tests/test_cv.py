@@ -8,7 +8,7 @@ from aiogram.methods import AnswerPreCheckoutQuery, CopyMessage, RefundStarPayme
 from aiogram.types import StarTransaction, TransactionPartnerUser, User
 
 from jobsbot import cvmake
-from jobsbot.wallet import check_stars, read_account
+from jobsbot.wallet import PAY_TO, check_stars, read_account
 
 from .conftest import ADMIN
 
@@ -333,3 +333,13 @@ async def test_instapay_message_becomes_a_button(say, tap, tg):
     assert ("https://ipn.eg/S/someone/instapay/5Abc12", None) in links and (None, "someone@instapay") in links
     assert "<code>someone@instapay</code>" in view.text
     assert read_account("wallet", "الرقم ٠١٠ ١٢٣٤ ٥٦٧٨") == "01012345678" and read_account("wallet", "0101234567") is None
+
+
+async def test_accounts_are_filled_in_once(db):
+    assert read_account("wallet", PAY_TO["wallet"]) == PAY_TO["wallet"] and read_account("instapay", PAY_TO["instapay"]) == PAY_TO["instapay"]
+    await db.set_pay_to("wallet", "01000000000")
+    await db.seed_pay_to(PAY_TO)
+    assert await db.pay_to() == {**PAY_TO, "wallet": "01000000000"}
+    await db.set_pay_to("instapay", None)
+    await db.seed_pay_to(PAY_TO)
+    assert await db.pay_to() == {"wallet": "01000000000"}

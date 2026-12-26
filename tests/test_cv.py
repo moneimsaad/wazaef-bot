@@ -70,7 +70,7 @@ async def test_order_paid_written_and_delivered(say, tap, feed, make, tg, db):
     assert "راجع بياناتك" in view.text and "&lt;جرد&gt;" in view.text and "01012345678" in view.text and "199 ج" in pressed(view)["mk:make"]
     assert view.text.index("شركة النور") < view.text.index("مكتب الأمل")  # newest work first
     await tap(1, "mk:make")
-    assert "السعر: 199 ج" in tg.last_view().text and "pay:top" in pressed(tg.last_view())
+    assert "المطلوب: <b>199 جنيه" in tg.last_view().text and "لسه بيتجهز" in tg.last_view().text
     await db.add_stars(1, 99, 99, "c1")
     await tap(1, "mk:buy")  # not enough for both languages
     assert not await db.cv_orders() and await db.balance(1) == 99
@@ -228,32 +228,31 @@ async def test_transfer_reviewed_by_the_admin(say, tap, feed, make, tg, db):
     assert set(pressed(tg.last_view())) == {"pay:m:wallet", "pay", "home"}
     await tap(1, "pay:m:wallet", "pay:a:wallet:99")
     assert "01099999999" in tg.last_view().text
-    await tap(1, "pay:a:wallet:7", "pay:sent:wallet:99")
-    await say(1, "01012345678", "بعتها")
+    await tap(1, "pay:a:wallet:7", "pay:a:wallet:99")
+    await say(1, "01012345678")
     assert "صورة" in tg.last_view().text
     await feed(make.photo(1))
     card = [c for c in tg.calls if isinstance(c, SendPhoto) and c.chat_id == ADMIN][-1]
     assert card.photo == "file-u1" and "01012345678" in card.caption and "🚨" not in card.caption
     assert await db.balance(1) == 0
-    await tap(1, "pay:sent:wallet:99")
+    await tap(1, "pay:a:wallet:99")
     assert "لسه بيتراجع" in tg.alerts()[-1]
-    await tap(1, "a:t:ok:1", "a:pay")  # not an admin
+    n = await last()
+    await tap(1, f"a:t:ok:{n}", "a:pay")  # not an admin
     assert await db.balance(1) == 0
-    await tap(ADMIN, "a:t:ok:1", "a:t:ok:1", "a:t:no:1")
+    await tap(ADMIN, f"a:t:ok:{n}", f"a:t:ok:{n}", f"a:t:no:{n}")
     assert await db.balance(1) == 99 and "اتراجع خلاص" in tg.alerts()[-1]
     assert [c for c in tg.calls if isinstance(c, SendPhoto)] and "mk:make" in str([c.reply_markup for c in tg.calls if getattr(c, "chat_id", 0) == 1][-1])
 
     # The same picture again: the admin is warned, and gives another amount.
-    await tap(1, "pay:sent:wallet:199")
-    await say(1, "01012345678")
+    await tap(1, "pay:a:wallet:199")
     await feed(make.photo(1))
     await tap(ADMIN, "a:t:next")
     assert "🚨" in [c for c in tg.calls if isinstance(c, SendPhoto)][-1].caption
     await tap(ADMIN, f"a:t:other:{await last()}")
     await say(ADMIN, "كتير", "50")
     assert await db.balance(1) == 149
-    await tap(1, "pay:sent:wallet:99")
-    await say(1, "01012345678")
+    await tap(1, "pay:sent:wallet:99")  # a button of the version before
     await feed(make.photo(1, "u3"))
     await tap(ADMIN, f"a:t:no:{await last()}")
     assert await db.balance(1) == 149 and any("متأكد" in t or "نتأكد" in t for t in tg.sent(1))
@@ -352,3 +351,60 @@ async def test_link_that_opens_the_order(say, tg, db):
     await say(2, "/start order")
     assert "mk:go" in pressed(tg.last_view())
     assert (await db.user(1))["source"] == "01"
+
+
+async def test_paying_for_a_cv_places_the_order(say, tap, feed, make, tg, db):
+    await db.set_pay_to("wallet", "01099999999")
+    await fill(1, say, tap, "both")
+    await db.add_stars(1, 50, 50, "c1")
+    await tap(1, "mk:make")
+    assert "المطلوب: <b>149 جنيه" in tg.last_view().text and "pay:cv:wallet" in pressed(tg.last_view())
+    await tap(1, "pay:cv:wallet")
+    assert "149 جنيه" in tg.last_view().text and "01099999999" in tg.last_view().text
+    await feed(make.photo(1))
+    assert "لوحده" in tg.sent(1)[-1] and not await db.cv_orders()
+    card = to(tg, ADMIN, SendPhoto)[-1]
+    assert "دفع طلب CV" in card.caption and "حوّل من" not in card.caption
+    n = (await db.next_topup())["id"]
+    await tap(ADMIN, f"a:t:ok:{n}", f"a:t:ok:{n}")
+    assert len(await db.cv_orders()) == 1 and await db.balance(1) == 0
+    assert "وصلنا الدفع (149 ج)" in tg.sent(1)[-1] and any("طلب جديد" in x for x in tg.sent(ADMIN))
+    await tap(1, "pay:cv:wallet", "mk:buy")  # old buttons
+    assert len(await db.cv_orders()) == 1 and not await db.next_topup()
+
+
+async def test_a_changed_or_short_payment_does_not_order(say, tap, feed, make, tg, db):
+    await db.set_pay_to("wallet", "01099999999")
+    await fill(1, say, tap)
+    await tap(1, "mk:make", "pay:cv:wallet")
+    await feed(make.photo(1))
+    n = (await db.next_topup())["id"]
+    await tap(1, "mk:edit:city")  # in the middle of a change
+    await tap(ADMIN, f"a:t:ok:{n}")
+    assert not await db.cv_orders() and await db.balance(1) == 99 and "اتضاف 99" in tg.sent(1)[-1]
+    await say(1, "الجيزة")
+    await tap(1, "mk:edit:lang", "mk:lang:both", "mk:make", "pay:cv:wallet")
+    await feed(make.photo(1, "u2"))
+    n = (await db.next_topup())["id"]
+    await tap(ADMIN, f"a:t:other:{n}")
+    await say(ADMIN, "60")
+    assert not await db.cv_orders() and await db.balance(1) == 159
+    await tap(1, "mk:make")
+    assert "المطلوب: <b>40 جنيه" in tg.last_view().text
+    await tap(1, "pay:cv:wallet")
+    await feed(make.photo(1, "u3"))
+    n = (await db.next_topup())["id"]
+    await tap(ADMIN, f"a:t:no:{n}")
+    assert "mk:make" in str([c.reply_markup for c in tg.calls if getattr(c, "chat_id", 0) == 1][-1]) and await db.balance(1) == 159
+
+
+async def test_stars_for_a_cv_place_the_order(say, tap, feed, make, tg, db):
+    await db.set_option("stars", 100)
+    await fill(1, say, tap)
+    await tap(1, "mk:make", "pay:cv:stars")
+    invoice = [c for c in tg.calls if isinstance(c, SendInvoice)][-1]
+    assert invoice.payload == "stars:1:99:cv" and invoice.prices[0].amount == 99
+    await feed(make.checkout(1, invoice.payload, 99), make.paid(1, invoice.payload, 99, "ch"), make.paid(1, invoice.payload, 99, "ch"),
+               make.checkout(1, invoice.payload, 99))
+    assert [c.ok for c in tg.calls if isinstance(c, AnswerPreCheckoutQuery)] == [True, False]  # nothing is due any more
+    assert len(await db.cv_orders()) == 1 and await db.balance(1) == 0

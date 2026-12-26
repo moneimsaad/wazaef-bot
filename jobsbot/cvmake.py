@@ -279,16 +279,16 @@ def edit_menu() -> View:
         *rows_of([button(NAMES[s], f"mk:edit:{s}") for s in STEPS], 3), [button("🔙 رجوع للمراجعة", "mk:go"), HOME])
 
 
-async def pay_screen(user_id: int, data: dict, db: Database) -> View:
-    """After every question is answered: pay, or charge the wallet first."""
-    balance, price = await db.balance(user_id), PRICES[data["lang"]]
-    back = [button("🔙 رجوع", "mk:go"), HOME]
-    if balance >= price:
-        return (f"<b>💳 تأكيد الطلب</b>\n\nاللغة: {LANGS[data['lang']]}\nالسعر: {price} ج\nرصيدك: {balance} ج\nهيتبقى: {balance - price} ج",
-                keyboard([button(f"✅ ادفع {price} ج وابعت الطلب", "mk:buy", GREEN)], back))
-    return (f"<b>🎉 طلبك جاهز، والفريق مستني يبدأ!</b>\n\nالسعر: {price} ج\nرصيدك: {balance} ج\n\n"
-            "اشحن رصيدك، وبعدها ابعت الطلب. إجاباتك محفوظة.",
-            keyboard([button("⚡ اشحن رصيدك", "pay:top", GREEN)], back))
+def ready(cv: dict | None) -> bool:
+    """Everything is answered, and nothing is being changed right now."""
+    return bool(cv) and bool(cv["data"].get("done")) and cv["step"] == "review" and not missing(cv["data"])
+
+
+def placed(order: int, top: str = "") -> View:
+    return (f"{top}<b>✅ طلبك #{order} وصل لفريق العمل</b>\n\n"
+            "الفريق هيراجع بياناتك ويكتب الـ CV باحتراف، وهيوصلك هنا في البوت أول ما يخلص. "
+            "ولو احتجنا أي تفاصيل هنكلمك.\n\nتابع حالة طلبك من /cv",
+            keyboard([button("📦 طلباتي", "mk"), HOME]))
 
 
 # ---- the flow ----
@@ -318,7 +318,8 @@ def file_of(message: Message) -> dict | None:
 
 
 def build_cv_router() -> Router:
-    from .orders import announce, build_orders_router  # it needs the names above
+    from .orders import announce, build_orders_router  # they need the names above
+    from .wallet import pay_screen
 
     router = Router()
     router.message.filter(F.chat.type == "private")
@@ -372,10 +373,7 @@ def build_cv_router() -> Router:
             await show(query, bot, *(await pay_screen(uid, cv["data"], db) if cv and not missing(cv["data"]) else await front(uid, db)))
             return
         await db.wait_for(uid, None)
-        await show(query, bot,
-                   f"<b>✅ طلبك #{order} وصل لفريق العمل</b>\n\nالفريق هيراجع بياناتك ويكتب الـ CV باحتراف، وهيوصلك هنا في البوت أول ما يخلص. "
-                   "ولو احتجنا أي تفاصيل هنكلمك.\n\nتابع حالة طلبك من /cv",
-                   keyboard([button("📦 طلباتي", "mk"), HOME]))
+        await show(query, bot, *placed(order))
         await announce(order, bot, db, settings)
 
     @router.callback_query(F.data.regexp(r"^mk(:|$)"))

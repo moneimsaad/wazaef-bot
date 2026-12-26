@@ -322,14 +322,14 @@ class Database:
             if await con.fetchval("INSERT INTO options VALUES ('pay_seeded', 1) ON CONFLICT DO NOTHING RETURNING true"):
                 await con.executemany("INSERT INTO pay_to VALUES ($1, $2) ON CONFLICT DO NOTHING", list(accounts.items()))
 
-    async def open_topup(self, user_id: int, method: str, amount: int) -> int | None:
+    async def open_topup(self, user_id: int, method: str, amount: int, for_cv: bool = False) -> int | None:
         """Start a request in place of an unfinished one. None while another waits for the admin."""
         async with self.pool.acquire() as con, con.transaction():
             await con.execute("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", user_id)
             await con.execute("UPDATE topups SET status = 'cancelled' WHERE user_id = $1 AND status = 'open'", user_id)
             return await con.fetchval(
-                "INSERT INTO topups (user_id, method, amount) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id",
-                user_id, method, amount)
+                "INSERT INTO topups (user_id, method, amount, for_cv) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id",
+                user_id, method, amount, for_cv)
 
     async def topup_sender(self, topup_id: int, sender: str) -> bool:
         return bool(await self.pool.fetchval(
@@ -358,7 +358,7 @@ class Database:
         async with self.pool.acquire() as con, con.transaction():
             row = await con.fetchrow(
                 """UPDATE topups SET status = $2, decided_by = $3, decided_at = now()
-                   WHERE id = $1 AND status = 'pending' RETURNING user_id, amount""",
+                   WHERE id = $1 AND status = 'pending' RETURNING user_id, amount, for_cv""",
                 topup_id, "approved" if amount else "rejected", admin_id)
             if row and amount:
                 await con.execute("INSERT INTO ledger (user_id, amount, kind, ref) VALUES ($1, $2, 'cash', $3)",

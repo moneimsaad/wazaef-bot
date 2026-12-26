@@ -18,9 +18,9 @@ from aiogram.types import (
 
 from .admin import IsAdmin
 from .config import Settings
-from .cvmake import Waiting
+from .cvmake import LANGS, PRICES, Waiting, placed, ready
 from .db import Database
-from .orders import who
+from .orders import announce, who
 from .screens import BLUE, GREEN, RED, View, button, keyboard
 from .telegram import ack, show
 
@@ -73,11 +73,33 @@ async def log_screen(user_id: int, page: int, db: Database) -> View:
             keyboard(pager, [button("🔙 محفظتي", "pay"), HOME]))
 
 
-async def methods_screen(db: Database) -> View:
+async def method_rows(action: str, db: Database) -> list[list]:
     accounts, stars = await db.pay_to(), await db.option(STARS, 0)
-    rows = [[button(name, f"pay:m:{key}", BLUE)] for key, name in METHODS.items() if key in accounts]
-    if stars:
-        rows.append([button("⭐ نجوم تليجرام (فوري)", "pay:m:stars", BLUE)])
+    rows = [[button(name, f"pay:{action}:{key}", BLUE)] for key, name in METHODS.items() if key in accounts]
+    return rows + ([[button("⭐ نجوم تليجرام (فوري)", f"pay:{action}:stars", BLUE)]] if stars else [])
+
+
+async def cv_due(user_id: int, db: Database) -> int:
+    """What is missing from the balance for the CV that waits. 0 when nothing is."""
+    cv = await db.cv(user_id)
+    return max(0, PRICES[cv["data"]["lang"]] - await db.balance(user_id)) if ready(cv) else 0
+
+
+async def pay_screen(user_id: int, data: dict, db: Database) -> View:
+    """After every question is answered: pay from the balance, or transfer exactly what is missing."""
+    balance, price = await db.balance(user_id), PRICES[data["lang"]]
+    back = [button("🔙 رجوع", "mk:go"), HOME]
+    if balance >= price:
+        return (f"<b>💳 تأكيد الطلب</b>\n\nاللغة: {LANGS[data['lang']]}\nالسعر: {price} ج\nرصيدك: {balance} ج\nهيتبقى: {balance - price} ج",
+                keyboard([button(f"✅ ادفع {price} ج وابعت الطلب", "mk:buy", GREEN)], back))
+    rows = await method_rows("cv", db)
+    used = f"\nالسعر {price} ج، وهنستخدم رصيدك {balance} ج" if balance > 0 else ""
+    return (f"<b>🎉 طلبك جاهز، والفريق مستني يبدأ!</b>\n\nالمطلوب: <b>{price - balance} جنيه</b>{used}\n\n"
+            + ("هتدفع إزاي؟" if rows else "⏳ الدفع لسه بيتجهز. إجاباتك محفوظة، جرّب بعد شوية."), keyboard(*rows, back))
+
+
+async def methods_screen(db: Database) -> View:
+    rows = await method_rows("m", db)
     if not rows:
         return "⏳ الشحن لسه بيتجهز. جرّب بعد شوية.", keyboard([button("🔙 محفظتي", "pay"), HOME])
     return "<b>⚡ شحن الرصيد</b>\n\nاختار طريقة الدفع:", keyboard(*rows, [button("🔙 محفظتي", "pay"), HOME])
@@ -99,31 +121,38 @@ def read_account(method: str, text: str) -> str | None:
     return " ".join(m[0] for m in (address, link) if m) if address else None
 
 
-def transfer_screen(method: str, amount: int, account: str) -> View:
+def transfer_screen(method: str, amount: int, account: str, back: str) -> View:
     account, _, link = account.partition(" ")
     where = "الرقم ده من أي محفظة" if method == "wallet" else "حساب إنستاباي ده"
     return (
         f"<b>{METHODS[method]}</b>\n\n"
         f"1️⃣ حوّل <b>{amount} جنيه</b> على {where}:\n<code>{escape(account)}</code>\n\n"
-        "2️⃣ خد صورة للشاشة بعد التحويل.\n\n"
-        "3️⃣ دوس «حوّلت» وابعت البيانات.",
+        "2️⃣ ابعت صورة شاشة التحويل هنا، وبس كده! 📸\n\n"
+        "<i>لو الرقم أو الاسم اللي حوّلت منه مش باين في الصورة، اكتبه معاها.</i>",
         keyboard([InlineKeyboardButton(text="📋 انسخ الرقم" if method == "wallet" else "📋 انسخ الحساب",
                                        copy_text=CopyTextButton(text=account))],
                  [InlineKeyboardButton(text="🏦 افتح إنستاباي", url=link)] if link else [],
-                 [button("✅ حوّلت", f"pay:sent:{method}:{amount}", GREEN)], [button("🔙 رجوع", f"pay:m:{method}"), HOME]),
+                 [button("🔙 رجوع", back), HOME]),
     )
 
 
 CANCEL = keyboard([button("❌ إلغاء", "pay"), HOME])
 
 
-async def after_charge(user_id: int, amount: int, bot: Bot, db: Database) -> None:
-    """Tell the user, and lead back to a CV that waits for the payment."""
+async def after_charge(user_id: int, amount: int, for_cv: bool, bot: Bot, db: Database, settings: Settings) -> None:
+    """Tell the user. A payment for a CV places its order too, unless its answers or price changed meanwhile."""
     cv = await db.cv(user_id)
-    ready = cv and cv["data"].get("done")
+    if for_cv and ready(cv) and (order := await db.order_cv(user_id, PRICES)):
+        text, markup = placed(order, f"💰 وصلنا الدفع ({amount} ج)\n\n")
+        try:
+            await bot.send_message(user_id, text, reply_markup=markup, parse_mode="HTML")
+        finally:
+            await announce(order, bot, db, settings)
+        return
+    done = cv and cv["data"].get("done")
     await bot.send_message(
         user_id, f"✅ <b>اتضاف {amount} ج لرصيدك</b>\n\nرصيدك دلوقتي: {await db.balance(user_id)} ج", parse_mode="HTML",
-        reply_markup=keyboard([button("🚀 كمّل طلب الـ CV", "mk:make", GREEN) if ready else button("📄 اطلب CV", "mk", GREEN)],
+        reply_markup=keyboard([button("🚀 كمّل طلب الـ CV", "mk:make", GREEN) if done else button("📄 اطلب CV", "mk", GREEN)],
                               [button("💎 محفظتي", "pay"), HOME]))
 
 
@@ -135,7 +164,8 @@ def topup_card(t) -> tuple[str, object]:
         f"<b>💰 طلب شحن #{t['id']}</b>\n\n"
         f"المشترك: {who(t['user_id'], t['name'], t['username'])}\n"
         f"المبلغ: <b>{t['amount']} ج</b> • {SHORT[t['method']]}\n"
-        f"حوّل من: <code>{escape(t['sender'] or '')}</code>\n"
+        + ("📄 دفع طلب CV: أول ما توافق، الطلب هيتبعتلك لوحده\n" if t["for_cv"] else "")
+        + (f"حوّل من: <code>{escape(t['sender'])}</code>\n" if t["sender"] else "") +
         f"الوقت: {t['day']} • شحنات قبل كده: {t['approved']}{warn}\n\n"
         "<i>اتأكد إن الفلوس وصلت عندك فعلًا، مش من الصورة بس.</i>",
         keyboard([button(f"✅ وصلت، ضيف {t['amount']} ج", f"a:t:ok:{t['id']}", GREEN)],
@@ -181,13 +211,14 @@ ASK_SETTING = {
 }
 
 
-async def credit_stars(user_id: int, amount: int, stars: int, charge: str, bot: Bot, db: Database, settings: Settings) -> None:
+async def credit_stars(user_id: int, amount: int, for_cv: bool, stars: int, charge: str, bot: Bot, db: Database,
+                       settings: Settings) -> None:
     """Count a payment once, whether Telegram's message or the regular check brings it first."""
     entry = await db.add_stars(user_id, amount, stars, charge)
     if entry is None:
         return
     try:
-        await after_charge(user_id, amount, bot, db)
+        await after_charge(user_id, amount, for_cv, bot, db, settings)
     except TelegramAPIError as e:
         log.warning("could not tell user %s of a payment: %s", user_id, e)
     for admin_id in settings.admin_ids:
@@ -199,9 +230,10 @@ async def credit_stars(user_id: int, amount: int, stars: int, charge: str, bot: 
             log.warning("could not message admin %s: %s", admin_id, e)
 
 
-def read_payload(payload: str | None) -> tuple[int, int] | None:
-    found = re.fullmatch(r"stars:(\d{1,18}):(\d{1,6})", payload or "")
-    return (int(found[1]), int(found[2])) if found else None
+def read_payload(payload: str | None) -> tuple[int, int, bool] | None:
+    """(user, pounds, whether it pays for a CV)"""
+    found = re.fullmatch(r"stars:(\d{1,18}):(\d{1,6})(:cv)?", payload or "")
+    return (int(found[1]), int(found[2]), bool(found[3])) if found else None
 
 
 async def check_stars(bot: Bot, db: Database, settings: Settings) -> None:
@@ -226,9 +258,10 @@ def build_wallet_router() -> Router:
     async def before_payment(query: PreCheckoutQuery, db: Database):
         """Telegram asks before it takes the Stars: is this invoice still right?"""
         paid, stars = read_payload(query.invoice_payload), await db.option(STARS, 0)
-        right = paid and stars and paid[0] == query.from_user.id and paid[1] in AMOUNTS \
+        right = paid and stars and paid[0] == query.from_user.id \
+            and (paid[1] == await cv_due(paid[0], db) if paid[2] else paid[1] in AMOUNTS) \
             and query.currency == "XTR" and query.total_amount == stars_for(paid[1], stars)
-        await query.answer(ok=bool(right), error_message=None if right else "السعر اتغير. افتح محفظتك واطلب الشحن من جديد.")
+        await query.answer(ok=bool(right), error_message=None if right else "السعر اتغير. ارجع للبوت وابدأ الدفع من جديد.")
 
     @router.message(F.successful_payment)
     async def paid(message: Message, bot: Bot, db: Database, settings: Settings):
@@ -270,13 +303,9 @@ def build_wallet_router() -> Router:
                     log.warning("could not message admin %s: %s", admin_id, e)
             await db.wait_for(uid, None)
             await message.answer("✅ رسالتك وصلت للإدارة، وهيردوا عليك.", reply_markup=keyboard([button("💎 محفظتي", "pay"), HOME]))
-        elif what == "sender":
-            if not 5 <= len(text) <= 60:
-                await message.answer("اكتب الرقم أو الاسم اللي حوّلت منه، زي 01012345678", reply_markup=CANCEL)
-            elif await db.topup_sender(int(raw_id), text):
-                await db.wait_for(uid, f"pay:photo:{raw_id}")
-                await message.answer("📸 تمام. ابعت صورة شاشة التحويل دلوقتي.", reply_markup=CANCEL)
-        elif what == "photo":
+        elif what in ("photo", "sender"):  # "sender": asked by an older version
+            if sender := " ".join((message.text or message.caption or "").split())[:60]:
+                await db.topup_sender(int(raw_id), sender)
             if not message.photo:
                 await message.answer("📸 محتاج صورة شاشة التحويل. ابعتها كصورة، مش كملف.", reply_markup=CANCEL)
                 return
@@ -284,10 +313,11 @@ def build_wallet_router() -> Router:
             await db.wait_for(uid, None)
             if not await db.topup_photo(int(raw_id), best.file_id, best.file_unique_id):
                 return
-            await message.answer(
-                "✅ <b>طلبك وصل</b>\n\nهنراجع التحويل ونضيف الرصيد، وهتوصلك رسالة هنا أول ما يتم.", parse_mode="HTML",
-                reply_markup=keyboard([button("💎 محفظتي", "pay"), HOME]))
             t = await db.topup(int(raw_id))
+            after = "طلب الـ CV هيتبعت للفريق لوحده" if t["for_cv"] else "الرصيد هيتضاف"
+            await message.answer(
+                f"✅ <b>استلمنا صورة التحويل</b>\n\nهنراجعها، وأول ما تتأكد {after} وهتوصلك رسالة هنا. مش محتاج تعمل حاجة تانية.",
+                parse_mode="HTML", reply_markup=keyboard([button("💎 محفظتي", "pay"), HOME]))
             for admin_id in settings.admin_ids:
                 try:
                     await send_topup(admin_id, t, bot)
@@ -302,28 +332,34 @@ def build_wallet_router() -> Router:
         _, action, arg, amount = [*query.data.split(":"), "", "", ""][:4]
         accounts = await db.pay_to()
         amount = int(amount) if amount.isdecimal() and int(amount) in AMOUNTS else None
+        for_cv = action == "cv"
+        if for_cv:
+            amount = await cv_due(uid, db)
+            if not amount:  # paid, ordered or changed since the button was made
+                cv = await db.cv(uid)
+                await ack(query)
+                await show(query, bot, *(await pay_screen(uid, cv["data"], db) if ready(cv) else await wallet_screen(uid, db)))
+                return
         if action == "log":
             view = await log_screen(uid, int(arg) if arg.isdecimal() else 0, db)
-        elif action == "a" and arg == "stars" and amount and (per := await db.option(STARS, 0)):
+        elif action in ("a", "cv") and arg == "stars" and amount and (per := await db.option(STARS, 0)):
             await ack(query)
             await bot.send_invoice(
-                uid, title=f"شحن {amount} ج", description="رصيد في محفظتك جوه البوت، بيتضاف فورًا.",
-                payload=f"stars:{uid}:{amount}", currency="XTR", provider_token="",
-                prices=[LabeledPrice(label=f"رصيد {amount} ج", amount=stars_for(amount, per))])
+                uid, title="CV احترافي" if for_cv else f"شحن {amount} ج",
+                description="طلبك هيتبعت لفريق العمل أول ما تدفع." if for_cv else "رصيد في محفظتك جوه البوت، بيتضاف فورًا.",
+                payload=f"stars:{uid}:{amount}" + (":cv" if for_cv else ""), currency="XTR", provider_token="",
+                prices=[LabeledPrice(label=f"{amount} ج", amount=stars_for(amount, per))])
             return
-        elif action == "a" and arg in accounts and amount:
-            view = transfer_screen(arg, amount, accounts[arg])
+        elif action in ("a", "cv", "sent") and arg in accounts and amount:  # "sent": a button of an older version
+            opened = await db.open_topup(uid, arg, amount, for_cv)
+            if opened is None:
+                await ack(query, "تحويلك اللي فات لسه بيتراجع. أول ما يخلص هتوصلك رسالة.", alert=True)
+                return
+            await db.wait_for(uid, f"pay:photo:{opened}")
+            view = transfer_screen(arg, amount, accounts[arg], "mk:make" if for_cv else f"pay:m:{arg}")
         elif action == "m" and (arg in accounts or arg == "stars" and await db.option(STARS, 0)):
             view = await amounts_screen(arg, db)
-        elif action == "sent" and arg in accounts and amount:
-            opened = await db.open_topup(uid, arg, amount)
-            if opened is None:
-                await ack(query, "عندك طلب شحن لسه بيتراجع. أول ما يخلص تقدر تعمل غيره.", alert=True)
-                return
-            await db.wait_for(uid, f"pay:sender:{opened}")
-            view = ("✍️ اكتب الرقم اللي حوّلت منه، زي 01012345678" if arg == "wallet"
-                    else "✍️ اكتب اسمك أو عنوان إنستاباي اللي حوّلت منه"), CANCEL
-        elif action in ("top", "a", "m", "sent"):
+        elif action in ("top", "a", "m", "sent", "cv"):
             view = await methods_screen(db)
         else:
             view = await wallet_screen(uid, db)
@@ -339,22 +375,23 @@ def build_admin_part(parent: Router) -> None:
     admin.callback_query.filter(IsAdmin())
     parent.include_router(admin)
 
-    async def decide(admin_id: int, topup_id: int, amount: int, bot: Bot, db: Database) -> str:
+    async def decide(admin_id: int, topup_id: int, amount: int, bot: Bot, db: Database, settings: Settings) -> str:
         row = await db.decide_topup(topup_id, admin_id, amount)
         if row is None:
             return "الطلب ده اتراجع خلاص."
         try:
             if amount:
-                await after_charge(row["user_id"], amount, bot, db)
+                await after_charge(row["user_id"], amount, row["for_cv"], bot, db, settings)
             else:
                 await bot.send_message(
-                    row["user_id"], f"❌ مقدرناش نتأكد من تحويل الـ {row['amount']} ج، فالرصيد متضافش.\n\nلو حوّلت فعلًا، ابعتلنا من /paysupport")
+                    row["user_id"], f"❌ مقدرناش نتأكد من تحويل الـ {row['amount']} ج، فالرصيد متضافش.\n\nلو حوّلت فعلًا، ابعتلنا من /paysupport",
+                    reply_markup=keyboard([button("🔄 ادفع تاني", "mk:make" if row["for_cv"] else "pay:top")], [HOME]))
         except TelegramAPIError as e:
             log.warning("could not tell user %s of a decision: %s", row["user_id"], e)
         return f"✅ اتضاف {amount} ج." if amount else "❌ اترفض."
 
     @admin.message(Waiting("adm"))
-    async def typed(message: Message, bot: Bot, db: Database, waiting: str):
+    async def typed(message: Message, bot: Bot, db: Database, settings: Settings, waiting: str):
         uid, text = message.from_user.id, " ".join((message.text or "").split())
         _, what, topup_id = [*waiting.split(":"), ""][:3]
         if what == "amount":
@@ -362,7 +399,7 @@ def build_admin_part(parent: Router) -> None:
                 await message.answer("ابعت المبلغ اللي وصلك رقم بس، زي 150")
                 return
             await db.wait_for(uid, None)
-            await message.answer(await decide(uid, int(topup_id), int(text), bot, db),
+            await message.answer(await decide(uid, int(topup_id), int(text), bot, db, settings),
                                  reply_markup=keyboard([button("💳 الدفع", "a:pay")]))
             return
         value = (text if re.fullmatch(r"[1-9]\d{0,4}", text) else None) if what == "stars" else read_account(what, text)
@@ -390,7 +427,7 @@ def build_admin_part(parent: Router) -> None:
             await show(query, bot, *await pay_panel(bot, db))
 
     @admin.callback_query(F.data.regexp(r"^a:t:(next|(ok|no|other|back|back!):\d{1,18})$"))
-    async def topup_action(query: CallbackQuery, bot: Bot, db: Database):
+    async def topup_action(query: CallbackQuery, bot: Bot, db: Database, settings: Settings):
         uid = query.from_user.id
         _, _, action, raw_id = [*query.data.split(":"), ""][:4]
         if action == "next":
@@ -429,7 +466,7 @@ def build_admin_part(parent: Router) -> None:
             await bot.send_message(uid, f"✏️ وصلك كام فعلًا في طلب #{raw_id}؟ ابعت الرقم.")
             return
         else:
-            result = await decide(uid, int(raw_id), t["amount"] if action == "ok" else 0, bot, db)
+            result = await decide(uid, int(raw_id), t["amount"] if action == "ok" else 0, bot, db, settings)
             await ack(query, result)
         if isinstance(query.message, Message) and query.message.photo:
             try:

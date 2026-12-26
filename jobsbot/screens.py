@@ -27,6 +27,7 @@ SEARCH = "🔍 ابحث عن شغلك..."
 
 LATEST, MINE, ADD, SETTINGS = "🆕 أحدث الوظايف", "🎯 تخصصاتي", "📝 إضافة تخصص", "⚙️ الإعدادات"
 TODAY, CV = "📋 ملخص اليوم", "🔥 إحنا هنقدّملك (قريبًا)"
+MAKE, WALLET = "📄 اعمل CV", "💎 محفظتي"
 SAVED, APPLIED, PLACE = "⭐ المحفوظة", "📮 تقديماتي", "📍 المحافظة"
 WORK, EXP = "🕒 نوع الشغل", "📈 الخبرة"
 
@@ -46,6 +47,10 @@ HELP = (
     "/experience سنين الخبرة\n"
     "/work نوع الشغل\n"
     "/setup ضبط الحساب خطوة بخطوة\n"
+    "/cv اعمل CV احترافي\n"
+    "/wallet محفظتي وشحن الرصيد\n"
+    "/paysupport مشكلة في الدفع\n"
+    "/terms شروط الدفع\n"
     "/settings الإعدادات\n"
     "/channel القناة\n"
     "/stop إيقاف الوظايف\n"
@@ -189,6 +194,7 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
         [button("⚡ كمّل تفعيل حسابك", "setup", GREEN)] if user["setup"] is not None else [],
         [first],
         [button(CV, "cv", GREEN)],
+        [button(MAKE, "mk"), button(WALLET, "pay")],
         [button(TODAY, "today")],
         [button(MINE, "mine"), button(ADD, "sec")],
         [button(SAVED, "saved"), button(APPLIED, "applied")],
@@ -228,7 +234,7 @@ async def settings_screen(user_id: int, db: Database, admin: bool = False) -> Vi
 
 def delete_screen() -> View:
     return (
-        "<b>🗑 حذف بياناتك</b>\n\nهنمسح حسابك واختياراتك والوظايف المحفوظة وتقديماتك وسجل اللي وصلك. مفيش رجوع في الخطوة دي.\n\n"
+        "<b>🗑 حذف بياناتك</b>\n\nهنمسح حسابك واختياراتك والوظايف المحفوظة وتقديماتك والـ CV وسجل اللي وصلك. مفيش رجوع في الخطوة دي. رصيدك وسجل الدفع بيفضلوا محفوظين.\n\n"
         "لو عايز توقف الرسايل بس، استخدم «إيقاف الوظايف».",
         keyboard([button("🗑 أيوه، امسح كل حاجة", "delete", RED)], [button("🔙 لا، ارجع", "set")]),
     )

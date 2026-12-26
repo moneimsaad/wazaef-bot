@@ -72,6 +72,7 @@ async def stats_card(db: Database):
     )
     review = [button(f"🔎 مراجعة ({s['review']})", "a:review", BLUE)] if s["review"] else []
     return text, keyboard(review, [button("👥 المشتركين", "a:users:all:0"), button("📢 كارت القناة", "a:invite")],
+                          [button("💳 الدفع والمحفظة" + (f" ({s['topups']})" if s["topups"] else ""), "a:pay", BLUE if s["topups"] else None)],
                           [button("🎯 متابعة كل المجالات", "a:follow")],
                           [button("🔗 لينكات الجروبات", "a:links:0"), button("🔥 إعلان الـ CV", "a:cv")],
                           [button("📈 الطلب والمصادر", "a:growth"), button("🔄 تحديث", "a:stats")])

@@ -7,8 +7,8 @@ import asyncpg
 import pytest
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import AnswerCallbackQuery, CopyMessage, EditMessageText, GetChatMember, GetMe, GetUpdates, SendMessage, SendPhoto
-from aiogram.types import Chat, ChatMemberLeft, ChatMemberMember, Message, Update, User
+from aiogram.methods import AnswerCallbackQuery, CopyMessage, EditMessageText, GetChatMember, GetMe, GetMyStarBalance, GetStarTransactions, GetUpdates, SendMessage, SendPhoto
+from aiogram.types import Chat, ChatMemberLeft, ChatMemberMember, Message, StarAmount, StarTransactions, Update, User
 
 from jobsbot.config import Settings
 from jobsbot.db import Database
@@ -34,6 +34,7 @@ class FakeTelegram(BaseSession):
 
     members = frozenset()  # who is in the channel
     member_error = None
+    payments = ()  # Telegram's list of Stars payments
     live = False  # inline mode, as set in @BotFather
 
     async def make_request(self, bot, method, timeout=None):
@@ -47,6 +48,10 @@ class FakeTelegram(BaseSession):
                 raise self.member_error(method)
             person = User(id=method.user_id, is_bot=False, first_name=f"عضو {method.user_id}")
             return (ChatMemberMember if method.user_id in self.members else ChatMemberLeft)(user=person)
+        if isinstance(method, GetMyStarBalance):
+            return StarAmount(amount=70)
+        if isinstance(method, GetStarTransactions):
+            return StarTransactions(transactions=list(self.payments[method.offset or 0:]))
         if self.errors and isinstance(method, (SendMessage, CopyMessage)):
             error = self.errors.pop(0)
             if error:
@@ -140,6 +145,21 @@ class Factory:
         return Update.model_validate({"update_id": self.n, "callback_query": {
             "id": str(self.n), "from": {"id": user, "is_bot": False, "first_name": "U"},
             "chat_instance": "1", "data": data, "message": m}})
+
+    def photo(self, user, uid="u1"):
+        size = {"file_id": f"file-{uid}", "file_unique_id": uid, "width": 9, "height": 9}
+        return Update.model_validate({"update_id": self.n + 1, "message": self._message({"id": user, "type": "private"}, user, photo=[size])})
+
+    def checkout(self, user, payload, stars):
+        self.n += 1
+        return Update.model_validate({"update_id": self.n, "pre_checkout_query": {
+            "id": str(self.n), "from": {"id": user, "is_bot": False, "first_name": "U"},
+            "currency": "XTR", "total_amount": stars, "invoice_payload": payload}})
+
+    def paid(self, user, payload, stars, charge):
+        return Update.model_validate({"update_id": self.n + 1, "message": self._message({"id": user, "type": "private"}, user, successful_payment={
+            "currency": "XTR", "total_amount": stars, "invoice_payload": payload,
+            "telegram_payment_charge_id": charge, "provider_payment_charge_id": ""})})
 
     def typing(self, user, text, chat_type="sender"):
         self.n += 1

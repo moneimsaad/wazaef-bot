@@ -22,12 +22,14 @@ from . import screens as ui
 from . import setup
 from .admin import build_admin_router
 from .config import Settings
+from .cvmake import build_cv_router
 from .db import Database
 from .invite import CannotCheck, channel_of, check
 from .places import PLACES
 from .render import REPORT_REASONS, job_buttons, job_message, report_buttons
 from .taxonomy import Taxonomy, parent
 from .telegram import ack, bot_name, set_buttons, show, tell_admins, with_search
+from .wallet import build_wallet_router
 
 log = logging.getLogger(__name__)
 COMMANDS = [
@@ -41,6 +43,8 @@ COMMANDS = [
     BotCommand(command="places", description="المحافظات"),
     BotCommand(command="experience", description="سنين الخبرة"),
     BotCommand(command="work", description="نوع الشغل"),
+    BotCommand(command="cv", description="اعمل CV احترافي"),
+    BotCommand(command="wallet", description="محفظتي وشحن الرصيد"),
     BotCommand(command="setup", description="ضبط الحساب خطوة بخطوة"),
     BotCommand(command="settings", description="الإعدادات"),
     BotCommand(command="stop", description="إيقاف الوظايف"),
@@ -97,6 +101,13 @@ async def remember_name(handler, event: Message | CallbackQuery, data: dict):
     return result
 
 
+async def forget_question(handler, message: Message, data: dict):
+    """A command means the user moved on, so what they type next is no answer."""
+    if message.from_user and (message.text or "").startswith("/"):
+        await data["db"].wait_for(message.from_user.id, None)
+    return await handler(message, data)
+
+
 async def cv_view(user_id: int, bot: Bot, db: Database) -> ui.View:
     asked = (await db.user(user_id))["cv_notify_at"] is not None
     return cv.screen(asked, (await db.cv_asked())[0], await bot_name(bot))
@@ -106,7 +117,10 @@ def build_router() -> Router:
     router = Router()
     router.message.outer_middleware(remember_name)
     router.callback_query.outer_middleware(remember_name)
+    router.message.outer_middleware(forget_question)
     router.include_router(build_admin_router())
+    router.include_router(build_wallet_router())
+    router.include_router(build_cv_router())
     user = Router()
     user.message.filter(F.chat.type == "private")
     user.message.outer_middleware(remove_old_keyboard)
@@ -266,8 +280,9 @@ def build_router() -> Router:
     # ---- buttons ----
 
     @user.callback_query(F.data == "find")
-    async def ask_for_the_job(query: CallbackQuery, bot: Bot):
+    async def ask_for_the_job(query: CallbackQuery, bot: Bot, db: Database):
         await ack(query)
+        await db.wait_for(query.from_user.id, None)
         await bot.send_message(
             query.from_user.id, "🔍 اكتب شغلك أو تخصصك:",
             reply_markup=ForceReply(input_field_placeholder="مثلًا: محاسب تكاليف"),
@@ -391,6 +406,7 @@ def build_router() -> Router:
         uid = query.from_user.id
         action, _, arg = (query.data or "").partition(":")
         step = (await db.user(uid))["setup"]
+        await db.wait_for(uid, None)  # they left the question on the screen
         note = None
 
         if action == "s" and arg not in taxonomy.sectors:  # a menu from before the buttons were split

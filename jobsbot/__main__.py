@@ -21,6 +21,7 @@ from .polling import Poller
 from .sender import Sender
 from .taxonomy import Taxonomy
 from .telegram import tell_admins
+from .wallet import check_stars
 from .web import WebReader
 
 log = logging.getLogger("jobsbot")
@@ -61,6 +62,11 @@ async def maintenance(bot: Bot, db: Database, settings: Settings, taxonomy: Taxo
                 reported = waiting
         except Exception:
             log.exception("maintenance failed")
+        if tick % 5 == 0:
+            try:
+                await check_stars(bot, db, settings)
+            except Exception as e:
+                log.warning("could not check the Stars payments: %s", e)
         tick += 1
         await asyncio.sleep(60)
 

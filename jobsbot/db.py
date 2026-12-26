@@ -1,4 +1,5 @@
 """All SQL lives here."""
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -146,7 +147,11 @@ class Database:
         ))
 
     async def delete_user(self, user_id: int) -> None:
+        """Money entries stay, without the number and the picture of the transfers already decided."""
         await self.pool.execute("DELETE FROM users WHERE id = $1", user_id)
+        await self.pool.execute("UPDATE topups SET status = 'cancelled' WHERE user_id = $1 AND status = 'open'", user_id)
+        await self.pool.execute(
+            "UPDATE topups SET sender = NULL, photo = NULL WHERE user_id = $1 AND status <> 'pending'", user_id)
 
     async def toggle_general(self, user_id: int) -> None:
         await self.pool.execute("UPDATE users SET include_general = NOT include_general WHERE id = $1", user_id)
@@ -203,6 +208,150 @@ class Database:
             """UPDATE users SET name = $2, username = $3
                WHERE id = $1 AND (name, username) IS DISTINCT FROM ($2, $3)""", user_id, name[:200], username
         )
+
+    # ---- questions answered by typing ----
+
+    async def wait_for(self, user_id: int, what: str | None) -> None:
+        await self.pool.execute(
+            "UPDATE users SET waiting = $2 WHERE id = $1 AND waiting IS DISTINCT FROM $2", user_id, what)
+
+    async def waiting(self, user_id: int) -> str | None:
+        return await self.pool.fetchval("SELECT waiting FROM users WHERE id = $1", user_id)
+
+    # ---- CV ----
+
+    async def cv(self, user_id: int) -> dict | None:
+        """{step, data, paid}. paid: this very CV was paid for in the last 7 days, so changing it is free."""
+        row = await self.pool.fetchrow(
+            "SELECT step, data, paid_name, paid_at > now() - interval '7 days' AS recent FROM cvs WHERE user_id = $1", user_id)
+        if row is None:
+            return None
+        data = json.loads(row["data"])
+        return {"step": row["step"], "data": data, "paid": bool(row["recent"]) and row["paid_name"] == data.get("name")}
+
+    async def save_cv(self, user_id: int, step: str, data: dict) -> None:
+        await self.pool.execute(
+            """INSERT INTO cvs (user_id, step, data) VALUES ($1, $2, $3)
+               ON CONFLICT (user_id) DO UPDATE SET step = $2, data = $3, updated_at = now()""",
+            user_id, step, json.dumps(data, ensure_ascii=False))
+
+    async def delete_cv(self, user_id: int) -> None:
+        await self.pool.execute("DELETE FROM cvs WHERE user_id = $1", user_id)
+
+    async def buy_cv(self, user_id: int, price: int) -> bool:
+        """Take the price from the balance, once. False when the balance is short or the CV is gone."""
+        async with self.pool.acquire() as con, con.transaction():
+            await con.execute("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", user_id)  # one purchase at a time
+            row = await con.fetchrow(
+                """SELECT data->>'name' AS name, paid_name = data->>'name' AND paid_at > now() - interval '7 days' AS paid
+                   FROM cvs WHERE user_id = $1""", user_id)
+            if row is None or row["paid"]:
+                return row is not None
+            if await con.fetchval("SELECT COALESCE(sum(amount), 0) FROM ledger WHERE user_id = $1", user_id) < price:
+                return False
+            await con.execute(
+                "INSERT INTO ledger (user_id, amount, kind, ref) VALUES ($1, $2, 'cv', 'cv:' || gen_random_uuid())",
+                user_id, -price)
+            await con.execute("UPDATE cvs SET paid_at = now(), paid_name = $2 WHERE user_id = $1", user_id, row["name"])
+            return True
+
+    # ---- wallet ----
+
+    async def balance(self, user_id: int) -> int:
+        return await self.pool.fetchval("SELECT COALESCE(sum(amount), 0) FROM ledger WHERE user_id = $1", user_id)
+
+    async def entries(self, user_id: int, limit: int, page: int = 0) -> list[asyncpg.Record]:
+        """One more than limit, to know whether there is another page."""
+        return await self.pool.fetch(
+            """SELECT amount, kind, to_char(at AT TIME ZONE 'Africa/Cairo', 'DD/MM/YYYY') AS day
+               FROM ledger WHERE user_id = $1 ORDER BY id DESC LIMIT $2 OFFSET $3""", user_id, limit + 1, page * limit)
+
+    async def pay_to(self) -> dict[str, str]:
+        return {r["method"]: r["account"] for r in await self.pool.fetch("SELECT * FROM pay_to")}
+
+    async def set_pay_to(self, method: str, account: str | None) -> None:
+        await self.pool.execute("DELETE FROM pay_to WHERE method = $1", method)
+        if account:
+            await self.pool.execute("INSERT INTO pay_to VALUES ($1, $2)", method, account)
+
+    async def open_topup(self, user_id: int, method: str, amount: int) -> int | None:
+        """Start a request in place of an unfinished one. None while another waits for the admin."""
+        async with self.pool.acquire() as con, con.transaction():
+            await con.execute("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", user_id)
+            await con.execute("UPDATE topups SET status = 'cancelled' WHERE user_id = $1 AND status = 'open'", user_id)
+            return await con.fetchval(
+                "INSERT INTO topups (user_id, method, amount) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id",
+                user_id, method, amount)
+
+    async def topup_sender(self, topup_id: int, sender: str) -> bool:
+        return bool(await self.pool.fetchval(
+            "UPDATE topups SET sender = $2 WHERE id = $1 AND status = 'open' RETURNING true", topup_id, sender))
+
+    async def topup_photo(self, topup_id: int, photo: str, photo_uid: str) -> bool:
+        """The request is complete: it waits for the admin now."""
+        return bool(await self.pool.fetchval(
+            """UPDATE topups SET photo = $2, photo_uid = $3, status = 'pending'
+               WHERE id = $1 AND status = 'open' RETURNING true""", topup_id, photo, photo_uid))
+
+    async def topup(self, topup_id: int) -> asyncpg.Record | None:
+        return await self.pool.fetchrow(
+            """SELECT t.*, u.name, u.username,
+                      to_char(t.created_at AT TIME ZONE 'Africa/Cairo', 'DD/MM HH24:MI') AS day,
+                      (SELECT count(*) FROM topups o WHERE o.photo_uid = t.photo_uid AND o.id <> t.id) AS same_photo,
+                      (SELECT count(*) FROM topups o WHERE o.user_id = t.user_id AND o.status = 'approved') AS approved
+               FROM topups t LEFT JOIN users u ON u.id = t.user_id WHERE t.id = $1""", topup_id)
+
+    async def next_topup(self) -> asyncpg.Record | None:
+        found = await self.pool.fetchval("SELECT min(id) FROM topups WHERE status = 'pending'")
+        return await self.topup(found) if found else None
+
+    async def decide_topup(self, topup_id: int, admin_id: int, amount: int) -> asyncpg.Record | None:
+        """amount 0 rejects. None when it was decided already."""
+        async with self.pool.acquire() as con, con.transaction():
+            row = await con.fetchrow(
+                """UPDATE topups SET status = $2, decided_by = $3, decided_at = now()
+                   WHERE id = $1 AND status = 'pending' RETURNING user_id, amount""",
+                topup_id, "approved" if amount else "rejected", admin_id)
+            if row and amount:
+                await con.execute("INSERT INTO ledger (user_id, amount, kind, ref) VALUES ($1, $2, 'cash', $3)",
+                                  row["user_id"], amount, f"topup:{topup_id}")
+            return row
+
+    async def add_stars(self, user_id: int, amount: int, stars: int, charge: str) -> int | None:
+        """The entry of a payment by Telegram Stars. None when it was counted already."""
+        return await self.pool.fetchval(
+            """INSERT INTO ledger (user_id, amount, kind, ref, stars) VALUES ($1, $2, 'stars', $3, $4)
+               ON CONFLICT (ref) DO NOTHING RETURNING id""", user_id, amount, f"stars:{charge}", stars)
+
+    async def take_back_stars(self, entry_id: int) -> asyncpg.Record | None:
+        """Take a Stars payment off the balance before it is returned. None when it was spent or returned already."""
+        async with self.pool.acquire() as con, con.transaction():
+            row = await con.fetchrow(
+                "SELECT user_id, amount, stars, substr(ref, 7) AS charge FROM ledger WHERE id = $1 AND kind = 'stars'", entry_id)
+            if row is None:
+                return None
+            await con.execute("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", row["user_id"])
+            if await con.fetchval("SELECT COALESCE(sum(amount), 0) FROM ledger WHERE user_id = $1", row["user_id"]) < row["amount"]:
+                return None
+            done = await con.fetchval(
+                """INSERT INTO ledger (user_id, amount, kind, ref) VALUES ($1, $2, 'refund', $3)
+                   ON CONFLICT (ref) DO NOTHING RETURNING true""", row["user_id"], -row["amount"], f"refund:{entry_id}")
+            return row if done else None
+
+    async def undo_refund(self, entry_id: int) -> None:
+        """Telegram did not return the Stars, so the balance is whole again."""
+        await self.pool.execute("DELETE FROM ledger WHERE ref = $1", f"refund:{entry_id}")
+
+    async def money(self) -> asyncpg.Record:
+        return await self.pool.fetchrow(
+            """SELECT COALESCE(sum(amount) FILTER (WHERE kind = 'cash'), 0) AS cash,
+                      COALESCE(sum(stars) FILTER (WHERE kind = 'stars'), 0) AS stars,
+                      count(*) FILTER (WHERE kind = 'cv') AS cvs,
+                      count(*) FILTER (WHERE kind = 'cv' AND at > now() - interval '1 day') AS today,
+                      COALESCE(sum(amount), 0) AS owed,
+                      (SELECT count(*) FROM topups WHERE status = 'pending') AS pending,
+                      (SELECT count(*) FROM cvs) AS started
+               FROM ledger""")
 
     async def option(self, name: str, default: int) -> int:
         value = await self.pool.fetchval("SELECT value FROM options WHERE name = $1", name)
@@ -748,6 +897,7 @@ class Database:
                       (SELECT count(*) FROM jobs WHERE status = 'duplicate'
                           AND created_at > now() - interval '1 day') AS duplicates,
                       (SELECT count(*) FROM jobs WHERE status = 'review') AS review,
+                      (SELECT count(*) FROM topups WHERE status = 'pending') AS topups,
                       (SELECT count(*) FROM deliveries WHERE status = 'sent'
                           AND sent_at > now() - interval '1 day') AS sent,
                       (SELECT count(*) FROM deliveries WHERE status IN ('pending', 'sending')) AS queued,

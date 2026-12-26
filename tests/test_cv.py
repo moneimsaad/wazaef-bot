@@ -8,7 +8,7 @@ from aiogram.methods import AnswerPreCheckoutQuery, CopyMessage, RefundStarPayme
 from aiogram.types import StarTransaction, TransactionPartnerUser, User
 
 from jobsbot import cvmake
-from jobsbot.wallet import check_stars
+from jobsbot.wallet import check_stars, read_account
 
 from .conftest import ADMIN
 
@@ -319,3 +319,17 @@ def test_no_dark_symbols():
     from pathlib import Path
     for name in ("cvmake.py", "wallet.py", "orders.py"):
         assert not re.search("[➕➖✖✔]", (Path(jobsbot.__file__).parent / name).read_text(encoding="utf-8"))
+
+
+async def test_instapay_message_becomes_a_button(say, tap, tg):
+    shared = "https://ipn.eg/S/someone/instapay/5Abc12\nاضغط الرابط لارسال نقود الي\nsomeone@instapay\nPowered by InstaPay"
+    await say(1, "/start")
+    await tap(ADMIN, "a:pay:instapay")
+    await say(ADMIN, "مش عارف", shared)
+    assert "someone@instapay" in tg.last_view().text
+    await tap(1, "pay:a:instapay:99")
+    view = tg.last_view()
+    links = [(b.url, b.copy_text and b.copy_text.text) for row in view.reply_markup.inline_keyboard for b in row]
+    assert ("https://ipn.eg/S/someone/instapay/5Abc12", None) in links and (None, "someone@instapay") in links
+    assert "<code>someone@instapay</code>" in view.text
+    assert read_account("wallet", "الرقم ٠١٠ ١٢٣٤ ٥٦٧٨") == "01012345678" and read_account("wallet", "0101234567") is None

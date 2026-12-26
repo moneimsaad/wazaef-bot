@@ -87,7 +87,18 @@ async def amounts_screen(method: str, db: Database) -> View:
     return "<b>⚡ شحن الرصيد</b>\n\nهتشحن بكام؟", keyboard(*([b] for b in buttons), [button("🔙 رجوع", "pay:top"), HOME])
 
 
+def read_account(method: str, text: str) -> str | None:
+    """What the admin typed, or the whole message InstaPay makes for sharing: "address" or "address link"."""
+    if method == "wallet":
+        found = re.search(r"(?<!\d)01\d{9}(?!\d)", text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")).replace(" ", ""))
+        return found[0] if found else None
+    address = re.search(r"[\w.-]+@instapay\b", text, re.ASCII | re.IGNORECASE)
+    link = re.search(r"https://ipn\.eg/[\w./-]+", text, re.ASCII)
+    return " ".join(m[0] for m in (address, link) if m) if address else None
+
+
 def transfer_screen(method: str, amount: int, account: str) -> View:
+    account, _, link = account.partition(" ")
     where = "الرقم ده من أي محفظة" if method == "wallet" else "حساب إنستاباي ده"
     return (
         f"<b>{METHODS[method]}</b>\n\n"
@@ -96,6 +107,7 @@ def transfer_screen(method: str, amount: int, account: str) -> View:
         "3️⃣ دوس «حوّلت» وابعت البيانات.",
         keyboard([InlineKeyboardButton(text="📋 انسخ الرقم" if method == "wallet" else "📋 انسخ الحساب",
                                        copy_text=CopyTextButton(text=account))],
+                 [InlineKeyboardButton(text="🏦 افتح إنستاباي", url=link)] if link else [],
                  [button("✅ حوّلت", f"pay:sent:{method}:{amount}", GREEN)], [button("🔙 رجوع", f"pay:m:{method}"), HOME]),
     )
 
@@ -145,7 +157,7 @@ async def pay_panel(bot: Bot, db: Database) -> View:
     text = (
         "<b>💳 الدفع والمحفظة</b>\n\n"
         f"📱 المحفظة: {escape(accounts.get('wallet', off))}\n"
-        f"🏦 إنستاباي: {escape(accounts.get('instapay', off))}\n"
+        f"🏦 إنستاباي: {escape(accounts.get('instapay', off).replace(' https', chr(10) + 'https'))}\n"
         f"⭐ النجوم: {f'كل 100 ج = {stars} نجمة' if stars else off}\n\n"
         f"تحويلات وافقت عليها: <b>{m['cash']} ج</b>\n"
         f"نجوم اتدفعت: {m['stars']}\n"
@@ -162,7 +174,7 @@ async def pay_panel(bot: Bot, db: Database) -> View:
 
 ASK_SETTING = {
     "wallet": "📱 ابعت رقم المحفظة اللي المشتركين هيحوّلوا عليه، زي 01012345678",
-    "instapay": "🏦 ابعت عنوان إنستاباي بتاعك، زي name@instapay",
+    "instapay": "🏦 ابعت عنوان إنستاباي بتاعك، زي name@instapay\nأو ابعت رسالة المشاركة من تطبيق إنستاباي زي ما هي، عشان المشترك يلاقي زرار يفتح التطبيق.",
     "stars": "⭐ الـ 100 جنيه رصيد بكام نجمة؟ ابعت رقم، زي 100",
 }
 
@@ -351,11 +363,11 @@ def build_admin_part(parent: Router) -> None:
             await message.answer(await decide(uid, int(topup_id), int(text), bot, db),
                                  reply_markup=keyboard([button("💳 الدفع", "a:pay")]))
             return
-        good = {"wallet": r"01\d{9}", "instapay": r"\S{3,80}", "stars": r"[1-9]\d{0,4}"}[what]
-        if not re.fullmatch(good, text):
+        value = (text if re.fullmatch(r"[1-9]\d{0,4}", text) else None) if what == "stars" else read_account(what, text)
+        if value is None:
             await message.answer(ASK_SETTING[what], reply_markup=keyboard([button("❌ إلغاء", "a:pay")]))
             return
-        await (db.set_option(STARS, int(text)) if what == "stars" else db.set_pay_to(what, text))
+        await (db.set_option(STARS, int(value)) if what == "stars" else db.set_pay_to(what, value))
         await db.wait_for(uid, None)
         view = await pay_panel(bot, db)
         await message.answer("✅ اتحفظ.\n\n" + view[0], reply_markup=view[1], parse_mode="HTML")

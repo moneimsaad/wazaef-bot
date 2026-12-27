@@ -87,7 +87,7 @@ async def test_from_details_to_the_interview(feed, make, post, db, tg, say, tap)
     await feed(make.press(1, "ap:go"), make.photo(1))
     assert "PDF أو Word" in tg.last_view().text
     await fill(1, feed, make, say, tap)
-    assert "AI" in tg.last_view().text and "ap:agree" in pressed(tg.last_view())
+    assert "بالنيابة عنك" in tg.last_view().text and "ap:agree" in pressed(tg.last_view())
     await tap(1, f"ap:job:{job}")  # nothing goes out before the consent
     assert "محتاجين بياناتك" in tg.last_view().text
     await tap(1, "ap:agree", "ap:jobs")

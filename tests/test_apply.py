@@ -1,8 +1,11 @@
 """«قدّملي»: details once, consent, one request per job, and what the admin does with it."""
+import io
+import zipfile
+
 import pytest
 from aiogram.methods import CopyMessage, SendDocument
 
-from jobsbot import apply
+from jobsbot import apply, cvread
 from jobsbot.ingest import ingest_channel_post
 from jobsbot.sender import Sender
 
@@ -27,15 +30,22 @@ async def trial(user, tg, say, tap):
     return code
 
 
+@pytest.fixture(autouse=True)
+def in_file(monkeypatch):
+    """What the CV file says."""
+    found = {"name": "منى أحمد السيد", "phone": "01055555555"}
+
+    async def read_cv(bot, file_id):
+        return dict(found)
+    monkeypatch.setattr(apply, "read_cv", read_cv)
+    return found
+
+
 async def fill(user, feed, make, say, tap):
     await tap(user, "ap:go")
     await feed(make.file(user, "cv.pdf"))
-    await say(user, "منى أحمد السيد")
-    await tap(user, "ap:set:gender:f")
-    await say(user, "01055555555", "عندي 5 سنين خبرة <SAP>.")
-    await tap(user, "ap:keep:leave")
-    await say(user, "12000 جنيه", "10000 جنيه", "بعد أسبوعين", "مدينة نصر", "الأحد بعد 1")
-    await tap(user, "ap:set:place:both")
+    await tap(user, "ap:pick:d1", "ap:pick:d3", "ap:pick:d3", "ap:pick:t1", "ap:picked")
+    await say(user, "12000 <جنيه>")
 
 
 async def test_closed_until_a_trial_link_is_opened(feed, make, post, db, bot, taxonomy, tg, say, tap):
@@ -84,7 +94,7 @@ async def test_from_details_to_the_interview(feed, make, post, db, tg, say, tap)
     assert f"ap:job:{job}" in pressed(tg.last_view())
     await tap(1, f"ap:job:{job}")
     text = tg.last_view().text
-    assert "حابة أقدّم" in text and "محاسب تكاليف 1" in text and "&lt;SAP&gt;" in text and "10000" not in text
+    assert "أنا منى أحمد السيد، بقدّم على وظيفة محاسب تكاليف 1" in text and "12000" not in text
     assert (await db.open_requests()) == []
     r = (await db.pool.fetchval("SELECT id FROM apply_requests"))
     await tap(1, f"ap:text:{r}")
@@ -102,7 +112,7 @@ async def test_from_details_to_the_interview(feed, make, post, db, tg, say, tap)
     await tap(ADMIN, f"a:ap:kit:{r}")
     kit = tg.sent(ADMIN)[-1]
     assert [c.document for c in tg.calls if isinstance(c, SendDocument)] == ["file-cv.pdf"]
-    assert all(x in kit for x in ("أقل مرتب تقبله: 10000", "الأحد بعد 1", "أنا منى وبقدّم", "wa.me/201012340001", "النوع: ست"))
+    assert all(x in kit for x in ("المرتب المطلوب: 12000", "الأحد - بعد الضهر", "الموبايل: 01055555555", "أنا منى وبقدّم", "wa.me/201012340001"))
     await tap(ADMIN, f"a:ap:meet:{r}")  # not sent yet
     assert await db.waiting(ADMIN) is None
     await tap(ADMIN, f"a:ap:sent:{r}")
@@ -167,17 +177,12 @@ async def test_an_admin_can_test_and_reuse_the_written_cv(feed, make, post, db, 
     await db.pool.execute("""INSERT INTO cv_orders (user_id, price, status, data, files) VALUES ($1, 99, 'done',
         '{"lang": "ar", "name": "منى أحمد", "phone": "01055555555", "city": "الجيزة"}', '[{"kind": "document", "id": "x", "name": "cv.pdf"}]')""", ADMIN)
     await tap(ADMIN, "ap:go", "ap:mycv")
-    assert "منى أحمد" in tg.last_view().text
-    await tap(ADMIN, "ap:keep:name", "ap:set:gender:m", "ap:keep:phone")
-    await say(ADMIN, "محاسب من 5 سنين")
-    await tap(ADMIN, "ap:keep:leave")
-    await say(ADMIN, "12000")
-    await tap(ADMIN, "ap:keep:least")
-    await say(ADMIN, "فورًا")
-    await tap(ADMIN, "ap:keep:city")
-    await say(ADMIN, "أي يوم")
-    await tap(ADMIN, "ap:set:place:online", "ap:agree", "ap:jobs", f"ap:job:{job}")
-    assert "حابب أقدّم" in tg.last_view().text
+    assert "مواعيد" in tg.last_view().text  # nothing asked twice
+    await tap(ADMIN, "ap:picked", "ap:keep:wanted")
+    text = tg.last_view().text
+    assert "منى أحمد" in text and "أي يوم - أي وقت" in text and "المرتب" not in text.partition("━")[0]
+    await tap(ADMIN, "ap:agree", "ap:jobs", f"ap:job:{job}")
+    assert "أنا منى أحمد" in tg.last_view().text
     # an edit goes back to the details, not through all the questions
     await tap(ADMIN, "ap:q:wanted")
     await say(ADMIN, "15000")
@@ -189,3 +194,62 @@ def test_only_ads_with_whatsapp_or_an_email():
     assert apply.reach(["19999", "01012345678", "a@b.com"]) == "https://wa.me/201012345678"
     assert apply.reach(["https://forms.gle/x", "hr@acme.com"]) == "hr@acme.com"
     assert apply.reach(["19999", "@someone", "https://forms.gle/x"]) is None
+
+
+async def test_asks_only_for_what_the_file_does_not_say(in_file, feed, make, db, tg, say, tap):
+    in_file.clear()
+    await db.set_option("apply_open", 1)
+    await say(1, "/start")
+    await tap(1, "ap:go")
+    await feed(make.file(1, "scan.pdf"))
+    assert "اسمك إيه" in tg.last_view().text
+    await say(1, "منى أحمد", "01055555555")
+    assert "ap:pick:d0" in pressed(tg.last_view())
+    await say(1, "أي يوم بعد 5")  # typed instead of pressed
+    await tap(1, "ap:keep:wanted", "ap:agree")
+    assert (await db.apply_profile(1))["slots"] == "أي يوم بعد 5"
+    in_file.update(name="منى أحمد السيد")  # a new CV: its name counts, the old number stays
+    await tap(1, "ap:q:cv")
+    await feed(make.file(1, "new.docx"))
+    data = await db.apply_profile(1)
+    assert (data["name"], data["phone"], data["cv"][0]["name"]) == ("منى أحمد السيد", "01055555555", "new.docx")
+    await tap(1, "ap:q:least")
+    await say(1, "9000")
+    assert "9000" in tg.last_view().text and "بياناتك للتقديم" in tg.last_view().text
+
+
+def docx(*lines):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("word/document.xml", "<w:document>" + "".join(f"<w:p><w:t>{x}</w:t></w:p>" for x in lines) + "</w:document>")
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("lines, found", [
+    (["AHMED MAHMOUD", "Cost Accountant", "+20 101 234 5678"], {"name": "Ahmed Mahmoud", "phone": "01012345678"}),
+    (["السيرة الذاتية", "الاسم: منى أحمد السيد", "موبايل ٠١٠١٢٣٤٥٦٧٨"], {"name": "منى أحمد السيد", "phone": "01012345678"}),
+    (["Senior Accountant", "Mona Ahmed"], {"name": "Mona Ahmed"}),
+    (["محاسب تكاليف", "القاهرة مدينة نصر"], {}),
+    (["ديسلا دمحأ ىنم", "ةبساحم فيلاكت", "٨٧٦٥٤٣٢١٠١٠"], {"phone": "01012345678"}),  # written backwards
+    (["منى أحمد", "٠١٢٣٤٥٦٧٢١٠"], {"name": "منى أحمد"}),  # a mobile both ways: ask
+    (["منى أحمد", "الرقم القومي 29001011234567"], {"name": "منى أحمد"}),
+])
+def test_reading_a_cv(lines, found):
+    assert cvread.facts(docx(*lines)) == found
+
+
+async def test_a_broken_file_only_means_a_question(tg, bot, monkeypatch):
+    class File:
+        file_size, file_path = 10, "x"
+
+    async def get_file(self, file_id):
+        return File
+
+    contents = iter([b"%PDF-1.4 broken", docx("Mona Ahmed", "01012345678")])
+
+    async def download(self, path, timeout):
+        return io.BytesIO(next(contents))
+    monkeypatch.setattr(type(bot), "get_file", get_file)
+    monkeypatch.setattr(type(bot), "download_file", download)
+    assert await cvread.read_cv(bot, "f") == {}
+    assert await cvread.read_cv(bot, "f") == {"name": "Mona Ahmed", "phone": "01012345678"}  # in its own process

@@ -15,6 +15,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from .admin import IsAdmin
 from .config import Settings
 from .cvmake import HOME, Waiting, file_of, read
+from .cvread import read_cv
 from .db import Database
 from .orders import send_files, tell, who
 from .panel import PANEL
@@ -25,27 +26,25 @@ from .template import parse, reach, short_title
 log = logging.getLogger(__name__)
 PER_DAY = 5  # requests of one user in 24 hours: each one is sent and followed by hand
 LONGEST = 500  # of the message to the company
-STEPS = ["cv", "name", "gender", "phone", "work", "leave", "wanted", "least", "start", "city", "slots", "place"]
-OPTIONAL = {"leave", "least"}
-NAMES = {"cv": "الـ CV", "name": "الاسم", "gender": "النوع", "phone": "الموبايل", "work": "الخبرة", "leave": "سبب ترك آخر شغل",
-         "wanted": "المرتب المطلوب", "least": "أقل مرتب تقبله", "start": "تستلم الشغل", "city": "السكن",
-         "slots": "مواعيدك للإنترفيو", "place": "الإنترفيو"}
+STEPS = ["cv", "name", "phone", "slots", "wanted"]  # name and phone are asked only when the CV did not tell them
+MORE = ["least", "start", "place", "leave"]  # never asked: whoever wants to adds them from «بياناتي»
+OPTIONAL = {"wanted", *MORE}
+NAMES = {"cv": "الـ CV", "name": "الاسم", "phone": "الموبايل", "slots": "مواعيد الإنترفيو", "wanted": "المرتب المطلوب",
+         "least": "أقل مرتب", "start": "تستلم الشغل", "place": "مكان الإنترفيو", "leave": "سبب ترك الشغل"}
 ASK = {
-    "cv": ("📎 ابعت الـ CV بتاعك هنا، PDF أو Word.\n\nاتأكد إن رقم موبايلك مكتوب فيه، لأن الشركة هتكلمك عليه.", None),
-    "name": ("👤 اسمك زي ما هو في الـ CV؟", "أحمد محمود السيد"),
-    "gender": ("👤 الرسالة تتكتب بصيغة إيه؟", None),
-    "phone": ("📱 رقم موبايلك المكتوب في الـ CV؟", "01012345678"),
-    "work": ("💼 اكتب خبرتك في سطر، زي ما هتقولها للشركة.", "عندي 5 سنين خبرة في حسابات المصانع وشغال على SAP"),
-    "leave": ("🚪 سبت آخر شغل ليه، أو عايز تسيبه ليه؟ الشركات بتسأل كتير.", "بدوّر على فرصة أكبر"),
+    "cv": ("📎 ابعت الـ CV بتاعك هنا، PDF أو Word.\n\nهناخد بياناتك منه، ومش هنسألك غير على مواعيد الإنترفيو والمرتب.", None),
+    "name": ("👤 مقدرناش نقرا اسمك من الـ CV. اسمك إيه؟", "أحمد محمود السيد"),
+    "phone": ("📱 مقدرناش نقرا موبايلك من الـ CV. اكتبه هنا، واتأكد إنه موجود في الـ CV لأن الشركة هتكلمك عليه.", "01012345678"),
+    "slots": ("📅 إيه المواعيد اللي تناسبك للإنترفيو؟\n\nاختار الأيام والوقت ودوس «تمام»، أو اكتبهم في رسالة.", None),
     "wanted": ("💰 المرتب اللي تطلبه في الشهر؟", "12000 جنيه"),
     "least": ("💰 أقل مرتب تقبله؟\n\n🔒 للفريق بس، ومش هنقوله للشركة.", "10000 جنيه"),
     "start": ("🗓 تقدر تستلم الشغل إمتى؟", "بعد أسبوعين"),
-    "city": ("📍 ساكن فين؟ وينفع تنقل؟", "مدينة نصر، ومينفعش أنقل"),
-    "slots": ("📅 إيه المواعيد اللي تناسبك للإنترفيو؟ الأيام والساعات.\n\nهنتفق مع الشركة على ميعاد منها.",
-              "الأحد والثلاثاء بعد الساعة 1، والخميس طول اليوم"),
+    "leave": ("🚪 سبت آخر شغل ليه، أو عايز تسيبه ليه؟", "بدوّر على فرصة أكبر"),
     "place": ("🏢 الإنترفيو يكون فين؟", None),
 }
-CHOICES = {"gender": {"m": "👨 راجل", "f": "👩 ست"}, "place": {"both": "الاتنين ينفعوا", "office": "🏢 في المقر", "online": "💻 أونلاين"}}
+CHOICES = {"place": {"both": "الاتنين ينفعوا", "office": "🏢 في المقر", "online": "💻 أونلاين"}}
+DAYS = ["السبت", "الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس"]
+TIMES = ["الصبح", "بعد الضهر", "بالليل"]
 STATUS = {"new": "⏳ بيتراجع", "sent": "📨 اتبعت للشركة", "meeting": "📅 إنترفيو", "rejected": "🙏 الشركة اعتذرت",
           "closed": "🔕 مفيش رد", "unfit": "↩️ متبعتش", "cancelled": "❌ لغيته"}
 OPEN = ("new", "sent", "meeting")
@@ -53,7 +52,7 @@ FRONT = button("📨 قدّملي", "ap")
 CONSENT = (
     "<b>لما توافق، إنت بتسمح لنا بالآتي:</b>\n"
     "• نبعت الـ CV ونكلّم الشركة <b>باسمك</b> على واتساب أو الإيميل، للوظايف اللي تختارها إنت بس\n"
-    "• نرد على أسئلة الشركة من البيانات دي، ونتفق على ميعاد إنترفيو من مواعيدك\n"
+    "• نرد على أسئلة الشركة من البيانات دي ومن الـ CV، ونتفق على ميعاد إنترفيو من مواعيدك\n"
     "• الفريق يستخدم مساعد ذكي (AI) في الكتابة والرد، فبياناتك هتوصله\n\n"
     "المكالمات والاختبارات والعروض عليك إنت، وأي سؤال مش هنا هنرجعلك فيه. "
     "وتقدر تمسح بياناتك في أي وقت."
@@ -78,14 +77,20 @@ def value_of(step: str, data: dict) -> str:
 
 
 def summary(data: dict) -> str:
-    return "\n".join(f"<b>{NAMES[s]}:</b> {escape(value_of(s, data))}" for s in STEPS if data.get(s) or s not in OPTIONAL)
+    return "\n".join(f"<b>{NAMES[s]}:</b> {escape(value_of(s, data))}" for s in STEPS + MORE if data.get(s) or s not in OPTIONAL)
+
+
+def slots_text(pick: dict) -> str:
+    """{"d": [0, 2], "t": [1]} -> "السبت، الاثنين - بعد الضهر"."""
+    days = "، ".join(DAYS[n] for n in sorted(pick.get("d") or [])) or "أي يوم"
+    times = "، ".join(TIMES[n] for n in sorted(pick.get("t") or [])) or "أي وقت"
+    return f"{days} - {times}"
 
 
 def first_message(data: dict, title: str) -> str:
-    woman = data["gender"] == "f"
-    work = data["work"].rstrip(" .،")
-    return (f"السلام عليكم، أنا {data['name']}، شفت إعلان وظيفة {title[:80]} و{'حابة' if woman else 'حابب'} أقدّم عليها. {work}. "
-            f"بعت لحضرتك الـ CV، ولو محتاج أي حاجة أنا {'موجودة' if woman else 'موجود'}.")[:LONGEST]
+    """Says the same for a man and a woman. The experience is in the CV that goes with it."""
+    return (f"السلام عليكم، أنا {data['name']}، بقدّم على وظيفة {title[:80]} المعلن عنها. "
+            "بعت لحضرتك الـ CV، ولو محتاج أي تفاصيل تانية أنا تحت أمرك.")[:LONGEST]
 
 
 # ---- the user's screens ----
@@ -96,7 +101,7 @@ async def front(user_id: int, db: Database) -> View:
         started = bool(data)
         return (
             "<b>📨 متقدّمش تاني... إحنا هنقدّملك!</b>\n\n"
-            "1️⃣ سجّل بياناتك والـ CV <b>مرة واحدة</b>\n"
+            "1️⃣ ابعت الـ CV <b>مرة واحدة</b>، وقول مواعيدك للإنترفيو\n"
             "2️⃣ دوس «📨 قدّملي عليها» تحت أي وظيفة تعجبك\n"
             "3️⃣ شوف الرسالة ووافق عليها، وإحنا نبعتها للشركة ونتابع الرد\n\n"
             "ولو الشركة طلبت إنترفيو، هيوصلك الميعاد هنا.",
@@ -114,37 +119,49 @@ async def front(user_id: int, db: Database) -> View:
 async def question(user_id: int, step: str, data: dict, db: Database) -> View:
     await db.wait_for(user_id, f"ap:{step}")
     editing = bool(data.get("seen"))
-    at = STEPS.index(step) + 1
-    filled = round(at / len(STEPS) * 10)
-    text = (f"<b>✏️ تعديل: {NAMES[step]}</b>" if editing else f"<b>الخطوة {at} من {len(STEPS)}</b>\n{'🟩' * filled}{'⬜' * (10 - filled)}")
+    text = f"<b>✏️ تعديل: {NAMES[step]}</b>" if editing else "<b>📨 بياناتك للتقديم</b>"
     asked, example = ASK[step]
+    if data.get(step) and step in ("name", "phone"):
+        asked = f"✏️ اكتب {NAMES[step]} الصح:"
     text += f"\n\n{asked}"
     if data.get(step):
         text += f"\n\nالمكتوب دلوقتي: <b>{escape(value_of(step, data))}</b>"
     if example:
         text += f"\n\n<i>مثال: {escape(example)}</i>\n\n✍️ اكتب الإجابة في رسالة."
     rows = rows_of([button(name, f"ap:set:{step}:{key}", BLUE) for key, name in CHOICES.get(step, {}).items()], 2)
+    if step == "slots":
+        pick = data.get("pick") or {}
+
+        def option(kind: str, n: int, name: str):
+            on = n in (pick.get(kind) or [])
+            return button(("✅ " if on else "⬜ ") + name, f"ap:pick:{kind}{n}", GREEN if on else None)
+
+        rows = [*rows_of([option("d", n, name) for n, name in enumerate(DAYS)], 3), [option("t", n, name) for n, name in enumerate(TIMES)],
+                [button("👍 تمام" if pick.get("d") or pick.get("t") else "🗓 أي يوم وأي وقت", "ap:picked", BLUE)]]
     if step == "cv" and await db.finished_cv(user_id):
         rows.append([button("📄 استخدم الـ CV اللي عملناهولك", "ap:mycv", GREEN)])
-    if data.get(step):
+    if data.get(step) and (step != "slots" or editing):
         rows.append([button("⏭ سيبه زي ما هو", f"ap:keep:{step}")])
     elif step in OPTIONAL:
-        rows.append([button("⏭ تخطّي", f"ap:keep:{step}")])
-    back = button("🔙 بياناتي", "ap:me") if editing else button("🔙 رجوع", f"ap:q:{STEPS[at - 2]}") if at > 1 else FRONT
+        rows.append([button("⏭ يتحدد في الإنترفيو" if step == "wanted" else "⏭ تخطّي", f"ap:keep:{step}")])
+    back = button("🔙 بياناتي", "ap:me") if editing else button("🔙 الـ CV", "ap:q:cv") if step != "cv" else FRONT
     return text, keyboard(*rows, [back, button("🏠 أكمل بعدين", "home")])
 
 
 def review(data: dict) -> View:
-    text = f"<b>👁 بياناتك للتقديم</b>\n\n{summary(data)}"
-    edit = rows_of([button(f"✏️ {NAMES[s]}", f"ap:q:{s}") for s in STEPS], 2)
-    if data.get("agreed"):
-        return text, keyboard(*edit, [button("🗑 امسح بياناتي", "ap:wipe", RED)], [FRONT, HOME])
-    return f"{text}\n\n━━━━━━━━━━\n{CONSENT}", keyboard([button("✅ موافق، احفظ بياناتي", "ap:agree", GREEN)], *edit, [HOME])
+    text = f"<b>👁 بياناتك للتقديم</b>\n\n{summary(data)}\n\n<i>الاسم والموبايل من الـ CV، راجعهم. الخبرة والمؤهل والباقي الشركة هتلاقيه في الملف.</i>"
+    if not data.get("agreed"):  # what may be wrong is one tap away; the rest waits in «بياناتي»
+        return f"{text}\n\n━━━━━━━━━━\n{CONSENT}", keyboard(
+            [button("✅ موافق، احفظ بياناتي", "ap:agree", GREEN)], *rows_of([button(f"✏️ {NAMES[s]}", f"ap:q:{s}") for s in STEPS], 3), [HOME])
+    edit = rows_of([button(f"✏️ {NAMES[s]}", f"ap:q:{s}") for s in STEPS + MORE], 2)
+    return text, keyboard(*edit, [button("🗑 امسح بياناتي", "ap:wipe", RED)], [FRONT, HOME])
 
 
 async def after(user_id: int, step: str, data: dict, db: Database) -> View:
     """The next question, or the review once everything is answered."""
-    rest = missing(data) if data.get("seen") else STEPS[STEPS.index(step) + 1:] or missing(data)
+    rest = missing(data)
+    if not data.get("seen") and step in STEPS:  # the first time: whatever has no answer yet, in order
+        rest = [s for s in STEPS[STEPS.index(step) + 1:] if not data.get(s)] or rest
     if rest:
         return await question(user_id, rest[0], data, db)
     data["seen"] = True
@@ -236,7 +253,8 @@ def admin_card(r: dict) -> View:
 def kit_text(r: dict) -> str:
     """Everything the assistant needs, as one block to copy."""
     d = r["data"]
-    lines = [f"طلب تقديم #{r['id']}", "", "■ كارت العميل", *(f"{NAMES[s]}: {re.sub('[👨👩🏢💻]', '', value_of(s, d)).strip()}" for s in STEPS if s != "cv"),
+    lines = [f"طلب تقديم #{r['id']}", "", "■ كارت العميل", *(f"{NAMES[s]}: {re.sub('[🏢💻]', '', value_of(s, d)).strip()}" for s in STEPS + MORE if s != "cv" and d.get(s)),
+             "الخبرة والمؤهل والسكن وباقي البيانات: اقراها من ملف الـ CV. أي حاجة مش موجودة هنا ولا في الملف، اسألني ومتخمنش",
              "العميل موافق على الوظيفة دي وعلى الرسالة، وإننا نرد ونتفق على ميعاد باسمه", "",
              "■ الشركة", f"ابعت على: {r['target']}", "", "■ أول رسالة (زي ما هي، ومعاها ملف الـ CV)", r["message"], "",
              "■ نص الإعلان", r["body"]]
@@ -383,6 +401,7 @@ def build_apply_router() -> Router:
                 wrong = "ابعت الـ CV كملف PDF أو Word."
             else:
                 value = [file]
+                data.update(await read_cv(message.bot, file["id"]))
         elif step in CHOICES or not text:
             wrong = "اختار من الزراير 👇" if step in CHOICES else "اكتب الإجابة في رسالة نص."
         elif step in ("name", "phone"):
@@ -511,19 +530,26 @@ def build_apply_router() -> Router:
             view = await question(uid, missing(data)[0], data, db) if missing(data) else review(data)
         elif action == "me":
             view = review(data) if data and not missing(data) else await front(uid, db)
-        elif action == "q" and arg in STEPS:
+        elif action == "q" and arg in ASK:
             view = await question(uid, arg, data, db)
-        elif action == "keep" and arg in STEPS and (data.get(arg) or arg in OPTIONAL):
+        elif action == "keep" and arg in ASK and (data.get(arg) or arg in OPTIONAL):
             view = await after(uid, arg, data, db)
         elif action == "set" and extra in CHOICES.get(arg, {}):
             data[arg] = extra
             await db.save_apply_profile(uid, data)
             view = await after(uid, arg, data, db)
+        elif action == "pick" and re.fullmatch(r"d[0-5]|t[0-2]", arg):
+            pick = data.setdefault("pick", {})
+            pick[arg[0]] = sorted({*(pick.get(arg[0]) or [])} ^ {int(arg[1])})
+            await db.save_apply_profile(uid, data)
+            view = await question(uid, "slots", data, db)
+        elif action == "picked":
+            data["slots"] = slots_text(data.get("pick") or {})
+            await db.save_apply_profile(uid, data)
+            view = await after(uid, "slots", data, db)
         elif action == "mycv" and (order := await db.finished_cv(uid)):
             data["cv"] = order["files"]
-            for step in ("name", "phone", "city"):  # already answered for the CV; shown again as they are asked
-                if not data.get(step) and order["data"].get(step):
-                    data[step] = order["data"][step]
+            data.update({s: order["data"][s] for s in ("name", "phone") if order["data"].get(s)})
             await db.save_apply_profile(uid, data)
             view = await after(uid, "cv", data, db)
         elif action == "agree" and data and not missing(data):

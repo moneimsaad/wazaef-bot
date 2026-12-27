@@ -15,30 +15,6 @@ from .conftest import ADMIN
 ANSWERS = ["أحمد محمود السيد", "محاسب تكاليف", "٠١٠١٢٣٤٥٦٧٨", "ahmed@example.com", "القاهرة", None, None, None]
 
 
-@pytest.fixture
-def feed(dp, bot):
-    async def run(*updates):
-        for u in updates:
-            await dp.feed_update(bot, u)
-    return run
-
-
-@pytest.fixture
-def say(feed, make):
-    async def run(user, *texts):
-        for t in texts:
-            await feed(make.text(user, t))
-    return run
-
-
-@pytest.fixture
-def tap(feed, make):
-    async def run(user, *data):
-        for d in data:
-            await feed(make.press(user, d))
-    return run
-
-
 def pressed(view):
     return {b.callback_data: b.text for row in view.reply_markup.inline_keyboard for b in row if b.callback_data}
 
@@ -337,7 +313,7 @@ async def test_support_and_terms(say, tap, tg):
 def test_no_dark_symbols():
     import jobsbot
     from pathlib import Path
-    for name in ("cvmake.py", "wallet.py", "orders.py"):
+    for name in ("cvmake.py", "wallet.py", "apply.py", "orders.py"):
         assert not re.search("[➕➖✖✔]", (Path(jobsbot.__file__).parent / name).read_text(encoding="utf-8"))
 
 

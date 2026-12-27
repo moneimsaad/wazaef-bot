@@ -20,6 +20,7 @@ from aiogram.types import (
 from . import cv
 from . import screens as ui
 from . import setup
+from .apply import build_apply_router, front, open_trial
 from .admin import build_admin_home, build_admin_router
 from .config import Settings
 from .cvmake import build_cv_router, intro
@@ -83,10 +84,10 @@ async def remove_old_keyboard(handler, event: Message | CallbackQuery, data: dic
 
 
 async def send_job(bot: Bot, user_id: int, job, taxonomy: Taxonomy, saved: bool = False, applied: bool = False,
-                   note: str = "") -> None:
+                   note: str = "", helper: bool = False) -> None:
     await bot.send_message(
         user_id, job_message(job, taxonomy) + note, parse_mode="HTML",
-        reply_markup=job_buttons(job, await bot_name(bot), saved, applied),
+        reply_markup=job_buttons(job, await bot_name(bot), saved, applied, helper),
         link_preview_options=LinkPreviewOptions(is_disabled=True),
     )
 
@@ -110,6 +111,8 @@ async def forget_question(handler, message: Message, data: dict):
 
 
 async def cv_view(user_id: int, bot: Bot, db: Database) -> ui.View:
+    if await db.can_apply(user_id):
+        return await front(user_id, db)
     asked = (await db.user(user_id))["cv_notify_at"] is not None
     return cv.screen(asked, (await db.cv_asked())[0], await bot_name(bot))
 
@@ -122,6 +125,7 @@ def build_router() -> Router:
     router.include_router(build_admin_router())
     router.include_router(build_wallet_router())
     router.include_router(build_cv_router())
+    router.include_router(build_apply_router())
     router.include_router(build_admin_home())  # after the ones that wait for an answer
     user = Router()
     user.message.filter(F.chat.type == "private")
@@ -134,6 +138,9 @@ def build_router() -> Router:
     async def start(message: Message, command: CommandObject, bot: Bot, db: Database, settings: Settings,
                     taxonomy: Taxonomy):
         uid, payload = message.from_user.id, (command.args or "").strip()
+        if trial := re.fullmatch(r"try_(\d{9})", payload, re.ASCII):
+            await open_trial(message, bot, db, settings, int(trial[1]))
+            return
         shared = re.fullmatch(r"job_(\d{1,18})", payload)
         about_cv = re.fullmatch(r"cv(?:[-_](\w{1,28}))?", payload, re.ASCII)  # the ad of the CV feature; cv-01: from group 01
         order_cv = re.fullmatch(r"order(?:[-_](\w{1,28}))?", payload, re.ASCII)  # the ad of the CV service
@@ -152,7 +159,7 @@ def build_router() -> Router:
             if job := await db.public_job(int(shared[1]), uid):
                 old = job["days"] >= settings.job_ttl_days
                 note = "\n\n⏳ <i>الإعلان قديم، اتأكد إنها لسه متاحة.</i>" if old else ""
-                await send_job(bot, uid, job, taxonomy, note=note)
+                await send_job(bot, uid, job, taxonomy, note=note, helper=await db.can_apply(uid))
                 await db.mark_opened(uid, job["job_id"])
             else:
                 await message.answer("الوظيفة دي مش متاحة دلوقتي.")
@@ -162,6 +169,9 @@ def build_router() -> Router:
         await db.activate(uid)
         if about_cv:
             text, markup = await cv_view(uid, bot, db)
+            if await db.can_apply(uid):
+                await reply(message, (text, markup))
+                return
             await cv.send_poster(bot, uid, text, markup)
             return
         if order_cv:
@@ -355,7 +365,7 @@ def build_router() -> Router:
             return
         await ack(query)
         done = await db.received_job(uid, job_id) or {"saved": False, "applied": False}
-        await send_job(bot, uid, job, taxonomy, done["saved"], done["applied"])
+        await send_job(bot, uid, job, taxonomy, done["saved"], done["applied"], helper=await db.can_apply(uid))
         await db.mark_opened(uid, job_id)
 
     @user.callback_query(F.data == "new:mine")
@@ -375,21 +385,21 @@ def build_router() -> Router:
         if job is None or action == "open" and job["status"] != "published" and not job["applied"]:
             await ack(query, "الوظيفة دي مش متاحة دلوقتي.", alert=True)
             return
-        username = await bot_name(bot)
+        username, helper = await bot_name(bot), await db.can_apply(uid)
         if action == "open":
             await ack(query)
             stopped = "" if job["status"] == "published" else "\n\n⛔ <i>الإعلان ده اتوقف من عندنا، خد بالك.</i>"
-            await send_job(bot, uid, job, taxonomy, job["saved"], job["applied"], stopped)
+            await send_job(bot, uid, job, taxonomy, job["saved"], job["applied"], stopped, helper and not stopped)
         elif action == "save":
             await db.toggle_saved(uid, job_id)
             saved = not job["saved"]
             await ack(query, "⭐ اتحفظت. هتلاقيها في «المحفوظة»" if saved else "اتشالت من المحفوظة")
-            await set_buttons(query, job_buttons(job, username, saved, job["applied"]))
+            await set_buttons(query, job_buttons(job, username, saved, job["applied"], helper))
         elif action == "apply":
             await db.toggle_applied(uid, job_id)
             on = not job["applied"]
             await ack(query, "📮 اتسجلت في «تقديماتي». بالتوفيق!" if on else "اتشالت من «تقديماتي»")
-            await set_buttons(query, job_buttons(job, username, job["saved"], on))
+            await set_buttons(query, job_buttons(job, username, job["saved"], on, helper))
         elif action == "report":
             await ack(query)
             await set_buttons(query, report_buttons(job_id))
@@ -400,13 +410,13 @@ def build_router() -> Router:
             else:
                 note = "شكرًا، بلاغك وصل. لو كتر الإبلاغ عن الإعلان هنوقفه ونراجعه."
             await ack(query, note, alert=True)
-            await set_buttons(query, job_buttons(job, username, job["saved"], job["applied"]))
+            await set_buttons(query, job_buttons(job, username, job["saved"], job["applied"], helper))
             if held:
                 await tell_admins(bot, settings, "🚩 إعلان اتوقف بسبب بلاغات المشتركين، ومحتاج قرارك: /review",
                                   ui.keyboard([ui.button("🔎 راجعه", "a:review", ui.GREEN)]))
         else:
             await ack(query)
-            await set_buttons(query, job_buttons(job, username, job["saved"], job["applied"]))
+            await set_buttons(query, job_buttons(job, username, job["saved"], job["applied"], helper))
 
     @user.callback_query()
     async def menu(query: CallbackQuery, bot: Bot, db: Database, settings: Settings, taxonomy: Taxonomy):

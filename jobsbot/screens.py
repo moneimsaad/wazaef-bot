@@ -179,7 +179,7 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
             "محتاج منك حاجة واحدة: تختار تخصصك.\n\n" + SEARCH_TIP,
             keyboard([button(SEARCH, "find", BLUE)], [button("🚀 اختار تخصصك", "sec", BLUE)], mine, [button("❓ إزاي البوت بيشتغل", "help")]),
         )
-    active = user["state"] == "active"
+    active, helper = user["state"] == "active", await db.can_apply(user_id)
     received = await db.received(user_id)
     lines = [
         "<b>🏠 الرئيسية</b>", "",
@@ -190,13 +190,14 @@ async def home(user_id: int, name: str, db: Database, taxonomy: Taxonomy) -> Vie
         *([f"🕒 {work}"] if (work := work_names(user)) else []),
         "📬 وصلك آخر 7 أيام: " + (jobs_count(received) if received else "لسه مفيش"),
         "", "📄 <b>CV احترافي من فريق عمل متكامل</b> بـ 99 جنيه بس",
+        "📨 <b>جديد:</b> سجّل بياناتك مرة واحدة، وإحنا نقدّملك على الشركات" if helper else
         "🔥 <b>قريبًا:</b> ارفع سيرتك الذاتية مرة واحدة، وإحنا نقدّملك على الشركات",
     ]
     first = button(LATEST, "latest", BLUE) if active else button("▶️ شغّل الوظايف", "resume", GREEN)
     return "\n".join(lines), keyboard(
         [button("⚡ كمّل تفعيل حسابك", "setup", GREEN)] if user["setup"] is not None else [],
         [first],
-        [button(CV, "cv", GREEN)],
+        [button("📨 قدّملي على الشركات", "ap", GREEN) if helper else button(CV, "cv", GREEN)],
         [button(MAKE, "mk"), button(WALLET, "pay")],
         [button(TODAY, "today"), button(MY, "my")],
         [button(MINE, "mine"), button(ADD, "sec")],

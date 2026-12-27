@@ -183,3 +183,27 @@ class Factory:
 @pytest.fixture
 def make():
     return Factory()
+
+
+@pytest.fixture
+def feed(dp, bot):
+    async def run(*updates):
+        for u in updates:
+            await dp.feed_update(bot, u)
+    return run
+
+
+@pytest.fixture
+def say(feed, make):
+    async def run(user, *texts):
+        for t in texts:
+            await feed(make.text(user, t))
+    return run
+
+
+@pytest.fixture
+def tap(feed, make):
+    async def run(user, *data):
+        for d in data:
+            await feed(make.press(user, d))
+    return run

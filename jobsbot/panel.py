@@ -17,6 +17,8 @@ async def panel_card(db: Database) -> View:
         [button(f"📄 طلبات CV مفتوحة ({s['orders']})", "a:o", GREEN)] if s["orders"] else [],
         [button(f"🔎 وظايف للمراجعة ({s['review']})", "a:review", GREEN)] if s["review"] else [],
     ]
+    if s["to_apply"]:
+        waiting.append([button(f"📨 طلبات تقديم جديدة ({s['to_apply']})", "a:ap", GREEN)])
     text = (
         "<b>👑 لوحة الأدمن</b>\n\n"
         f"👥 مشتركين نشطين: <b>{s['active']}</b> (جداد النهارده: {s['joined']})\n"
@@ -27,8 +29,8 @@ async def panel_card(db: Database) -> View:
         *waiting,
         [button(SECTIONS["jobs"], "a:m:jobs", BLUE), button(SECTIONS["users"], "a:m:users", BLUE)],
         [button("📄 طلبات الـ CV", "a:o", BLUE), button("💳 الدفع والمحفظة", "a:pay", BLUE)],
-        [button(SECTIONS["ads"], "a:m:ads", BLUE), button("📊 الأرقام", "a:stats", BLUE)],
-        [button("🩺 فحص التشغيل", "a:check"), button("🔄 تحديث", "a:home")])
+        [button("📨 التقديم للشركات", "a:ap", BLUE), button(SECTIONS["ads"], "a:m:ads", BLUE)],
+        [button("📊 الأرقام", "a:stats"), button("🩺 الفحص", "a:check"), button("🔄 تحديث", "a:home")])
 
 
 async def section_card(section: str, db: Database) -> View:

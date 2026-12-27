@@ -5,7 +5,7 @@ from aiogram.enums import ButtonStyle
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .taxonomy import Taxonomy
-from .template import apply_link, layout, short_title
+from .template import apply_link, layout, reach, short_title
 from .textnorm import ad_link, valid_url
 
 
@@ -32,7 +32,9 @@ def share_link(job, username: str) -> str:
     return f"https://t.me/share/url?url={quote(link, safe='')}&text={quote(f'💼 {title}', safe='')}"
 
 
-def job_buttons(job, username: str | None, saved: bool = False, applied: bool = False) -> InlineKeyboardMarkup:
+def job_buttons(job, username: str | None, saved: bool = False, applied: bool = False,
+                helper: bool = False) -> InlineKeyboardMarkup:
+    """helper: this user can have the CV sent for them (apply.py)."""
     def act(text, data):
         return InlineKeyboardButton(text=text, callback_data=data)
 
@@ -43,6 +45,8 @@ def job_buttons(job, username: str | None, saved: bool = False, applied: bool = 
         row.append(InlineKeyboardButton(text="🔗 رابط الإعلان", url=link))
     rows = [
         row,
+        [InlineKeyboardButton(text="📨 قدّملي عليها", callback_data=f"ap:job:{job['job_id']}", style=ButtonStyle.PRIMARY)]
+        if helper and reach(job["contacts"]) else [],
         [InlineKeyboardButton(
             text="✅ محفوظة" if saved else "⭐ احفظها", callback_data=f"job:save:{job['job_id']}",
             style=ButtonStyle.SUCCESS if saved else None),

@@ -173,6 +173,11 @@ def whatsapp(contacts: list[str]) -> str | None:
     return None
 
 
+def reach(contacts: list[str]) -> str | None:
+    """Where a CV can be sent for the user: the company's WhatsApp, or else its email."""
+    return whatsapp(contacts) or next((c for c in contacts if re.fullmatch(r"[^\s@/]+@[^\s@/]+\.[A-Za-z]{2,}", c)), None)
+
+
 def apply_link(body: str, contacts: list[str]) -> str | None:
     """Where the apply button goes: WhatsApp, or else the application form."""
     if link := whatsapp(contacts):

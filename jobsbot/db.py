@@ -1,5 +1,6 @@
 """All SQL lives here."""
 import json
+import secrets
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -285,6 +286,135 @@ class Database:
         await self.pool.execute(
             """UPDATE cv_orders o SET data = jsonb_build_object('lang', data->'lang'), result = '[]', files = '[]'
                WHERE status IN ('done', 'cancelled') AND data ? 'name' AND NOT EXISTS (SELECT 1 FROM users WHERE id = o.user_id)""")
+
+    # ---- applying for the user (apply.py) ----
+
+    async def can_apply(self, user_id: int) -> bool:
+        """The feature is open for everyone, or this account tests it."""
+        return bool(await self.pool.fetchval(
+            """SELECT EXISTS (SELECT 1 FROM options WHERE name = 'apply_open' AND value = 1)
+                   OR EXISTS (SELECT 1 FROM users WHERE id = $1 AND apply_trial)""", user_id))
+
+    async def new_trial_code(self) -> int:
+        """For one account only. A new code replaces the last one."""
+        code = secrets.randbelow(900_000_000) + 100_000_000
+        await self.set_option("apply_trial_code", code)
+        return code
+
+    async def use_trial(self, user_id: int, code: int) -> bool:
+        await self._add(self.pool, user_id)
+        async with self.pool.acquire() as con, con.transaction():
+            if not await con.fetchval("DELETE FROM options WHERE name = 'apply_trial_code' AND value = $1 RETURNING true", code):
+                return False
+            await con.execute("UPDATE users SET apply_trial = true WHERE id = $1", user_id)
+            return True
+
+    async def testers(self) -> list[asyncpg.Record]:
+        return await self.pool.fetch("SELECT id, name, username FROM users WHERE apply_trial ORDER BY id LIMIT 20")
+
+    async def clear_testers(self) -> None:
+        await self.pool.execute("UPDATE users SET apply_trial = false WHERE apply_trial")
+
+    async def apply_profile(self, user_id: int) -> dict | None:
+        data = await self.pool.fetchval("SELECT data FROM apply_profiles WHERE user_id = $1", user_id)
+        return json.loads(data) if data else None
+
+    async def save_apply_profile(self, user_id: int, data: dict) -> None:
+        await self.pool.execute(
+            """INSERT INTO apply_profiles (user_id, data) VALUES ($1, $2)
+               ON CONFLICT (user_id) DO UPDATE SET data = $2, updated_at = now()""", user_id, json.dumps(data, ensure_ascii=False))
+
+    async def wipe_apply_profile(self, user_id: int) -> None:
+        """Requests a company already has stay until they end; the others go, and closed ones keep no details."""
+        async with self.pool.acquire() as con, con.transaction():
+            await con.execute("DELETE FROM apply_profiles WHERE user_id = $1", user_id)
+            await con.execute("DELETE FROM apply_requests WHERE user_id = $1 AND status = 'draft'", user_id)
+            await con.execute("UPDATE apply_requests SET status = 'cancelled' WHERE user_id = $1 AND status = 'new'", user_id)
+            await con.execute("UPDATE apply_requests SET data = '{}' WHERE user_id = $1 AND status NOT IN ('sent', 'meeting')", user_id)
+
+    async def finished_cv(self, user_id: int) -> dict | None:
+        """The last CV delivered to the user, when its files can be sent on."""
+        row = await self.pool.fetchrow(
+            """SELECT data, files FROM cv_orders WHERE user_id = $1 AND status = 'done' AND files->0 ? 'kind'
+               ORDER BY id DESC LIMIT 1""", user_id)
+        return {"data": json.loads(row["data"]), "files": json.loads(row["files"])} if row else None
+
+    async def jobs_to_apply(self, user_id: int) -> list[asyncpg.Record]:
+        """Recent jobs the user got, or the newest ones for who gets none (an admin who tests)."""
+        return await self.pool.fetch(
+            """SELECT j.id, j.body, j.contacts FROM jobs j
+               WHERE j.status = 'published' AND j.published_at > now() - interval '7 days'
+                 AND NOT EXISTS (SELECT 1 FROM apply_requests WHERE user_id = $1 AND job_id = j.id AND status <> 'draft')
+                 AND (EXISTS (SELECT 1 FROM deliveries WHERE user_id = $1 AND job_id = j.id AND status = 'sent')
+                      OR NOT EXISTS (SELECT 1 FROM user_topics WHERE user_id = $1))
+               ORDER BY j.published_at DESC, j.id DESC LIMIT 60""", user_id)
+
+    async def draft_request(self, user_id: int, job_id: int, target: str, message: str) -> int:
+        """The user's request for this job: a new draft, or the one there is. A cancelled one starts again."""
+        return await self.pool.fetchval(
+            """INSERT INTO apply_requests AS r (user_id, job_id, target, message) VALUES ($1, $2, $3, $4)
+               ON CONFLICT (user_id, job_id) DO UPDATE SET
+                   target = CASE WHEN r.status = 'cancelled' THEN $3 ELSE r.target END,
+                   message = CASE WHEN r.status = 'cancelled' THEN $4 ELSE r.message END,
+                   status = CASE WHEN r.status = 'cancelled' THEN 'draft' ELSE r.status END
+               RETURNING id""", user_id, job_id, target, message)
+
+    async def set_request_text(self, request_id: int, message: str) -> None:
+        await self.pool.execute("UPDATE apply_requests SET message = $2 WHERE id = $1 AND status = 'draft'", request_id, message)
+
+    async def place_request(self, request_id: int, data: dict, limit: int) -> str:
+        """Hand a draft to the team: "ok", "limit" for too many today, "gone" when the job or the draft is."""
+        async with self.pool.acquire() as con, con.transaction():
+            user_id = await con.fetchval(
+                """SELECT r.user_id FROM apply_requests r JOIN jobs j ON j.id = r.job_id
+                   WHERE r.id = $1 AND r.status = 'draft' AND j.status = 'published'""", request_id)
+            if user_id is None:
+                return "gone"
+            await con.execute("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", user_id)
+            if await con.fetchval("SELECT count(*) FROM apply_requests WHERE user_id = $1 AND asked_at > now() - interval '1 day'", user_id) >= limit:
+                return "limit"
+            return "ok" if await con.fetchval(
+                "UPDATE apply_requests SET status = 'new', data = $2, asked_at = now() WHERE id = $1 AND status = 'draft' RETURNING true",
+                request_id, json.dumps(data, ensure_ascii=False)) else "gone"
+
+    async def apply_request(self, request_id: int) -> dict | None:
+        row = await self.pool.fetchrow(
+            """SELECT r.*, j.body, u.name, u.username, to_char(COALESCE(r.asked_at, r.created_at) AT TIME ZONE 'Africa/Cairo', 'DD/MM') AS day,
+                      (SELECT count(*) FROM apply_requests o WHERE o.target = r.target AND o.user_id <> r.user_id
+                          AND o.status NOT IN ('draft', 'cancelled', 'unfit') AND o.asked_at > now() - interval '30 days') AS others
+               FROM apply_requests r JOIN jobs j ON j.id = r.job_id JOIN users u ON u.id = r.user_id WHERE r.id = $1""", request_id)
+        return {**row, "data": json.loads(row["data"])} if row else None
+
+    async def apply_requests(self, user_id: int, limit: int = 10) -> list[asyncpg.Record]:
+        return await self.pool.fetch(
+            """SELECT r.id, r.status, j.body FROM apply_requests r JOIN jobs j ON j.id = r.job_id
+               WHERE r.user_id = $1 AND r.status <> 'draft' ORDER BY r.asked_at DESC LIMIT $2""", user_id, limit)
+
+    async def open_requests(self, limit: int = 25) -> list[asyncpg.Record]:
+        """What the team works on, the ones not sent yet first."""
+        return await self.pool.fetch(
+            """SELECT r.id, r.status, r.data->>'name' AS name, j.body FROM apply_requests r JOIN jobs j ON j.id = r.job_id
+               WHERE r.status IN ('new', 'sent', 'meeting') ORDER BY r.status <> 'new', r.id LIMIT $1""", limit)
+
+    async def move_request(self, request_id: int, old: tuple[str, ...], new: str) -> bool:
+        """Change the status once. A request that ended keeps no copy of the user's details."""
+        return bool(await self.pool.fetchval(
+            """UPDATE apply_requests SET status = $3, data = CASE WHEN $3 IN ('sent', 'meeting') THEN data ELSE '{}' END
+               WHERE id = $1 AND status = ANY($2) RETURNING true""", request_id, list(old), new))
+
+    async def set_meeting(self, request_id: int, text: str) -> None:
+        await self.pool.execute(
+            """UPDATE apply_requests SET status = 'meeting', meeting = $2, coming = NULL
+               WHERE id = $1 AND status IN ('sent', 'meeting')""", request_id, text)
+
+    async def set_coming(self, request_id: int, coming: bool) -> bool:
+        """False when that was the answer already."""
+        return bool(await self.pool.fetchval(
+            """UPDATE apply_requests SET coming = $2 WHERE id = $1 AND status = 'meeting' AND coming IS DISTINCT FROM $2
+               RETURNING true""", request_id, coming))
+
+    async def mark_applied(self, user_id: int, job_id: int) -> None:
+        await self.pool.execute("INSERT INTO applications (user_id, job_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", user_id, job_id)
 
     # ---- wallet ----
 
@@ -914,6 +1044,7 @@ class Database:
                    WHERE j.id = d.job_id AND d.status = 'pending'
                      AND j.published_at < now() - make_interval(days => $1)""", ttl_days
             )
+            await con.execute("DELETE FROM apply_requests WHERE status = 'draft' AND created_at < now() - interval '7 days'")
             await con.execute(
                 "INSERT INTO heartbeat VALUES (1, now()) ON CONFLICT (id) DO UPDATE SET at = now()"
             )
@@ -934,6 +1065,7 @@ class Database:
                       (SELECT count(*) FROM jobs WHERE status = 'review') AS review,
                       (SELECT count(*) FROM topups WHERE status = 'pending') AS topups,
                       (SELECT count(*) FROM cv_orders WHERE status IN ('new', 'working')) AS orders,
+                      (SELECT count(*) FROM apply_requests WHERE status = 'new') AS to_apply,
                       (SELECT count(*) FROM deliveries WHERE status = 'sent'
                           AND sent_at > now() - interval '1 day') AS sent,
                       (SELECT count(*) FROM deliveries WHERE status IN ('pending', 'sending')) AS queued,

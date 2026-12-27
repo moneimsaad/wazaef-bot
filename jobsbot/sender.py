@@ -111,7 +111,7 @@ class Sender:
             item["user_id"],
             job_message(item, self.taxonomy),
             parse_mode="HTML",
-            reply_markup=job_buttons(item, await bot_name(self.bot)),
+            reply_markup=job_buttons(item, await bot_name(self.bot), helper=await self.db.can_apply(item["user_id"])),
             link_preview_options=LinkPreviewOptions(is_disabled=True),
         )
 

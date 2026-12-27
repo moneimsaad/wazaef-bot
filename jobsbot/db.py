@@ -1,6 +1,6 @@
 """All SQL lives here."""
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -60,7 +60,7 @@ INVITES_PER_DAY = 3
 AUDIENCE = "u.state = 'active' AND (b.kind IS NULL OR u.cv_notify_at IS NULL)"  # of broadcast b
 PEOPLE = {
     "all": "state = 'active'", "in": "state = 'active' AND in_channel", "out": "state = 'active' AND NOT in_channel",
-    "gone": "state <> 'active'",
+    "gone": "state IN ('stopped', 'blocked')",
 }
 
 
@@ -85,7 +85,7 @@ class NewJob:
 class Database:
     def __init__(self, pool: asyncpg.Pool):
         self.pool = pool
-        self.admins: frozenset[int] = frozenset()  # they follow what everyone else chooses
+        self.admins: frozenset[int] = frozenset()  # they manage the bot, and are no subscribers
 
     @classmethod
     async def connect(cls, dsn: str, **kwargs) -> "Database":
@@ -106,18 +106,34 @@ class Database:
 
     # ---- users ----
 
+    async def set_admins(self, admins: Iterable[int]) -> None:
+        """Take the admins out of the subscribers. Someone who is no admin any more has to press Start again."""
+        self.admins = frozenset(admins)
+        async with self.pool.acquire() as con, con.transaction():
+            await con.execute("UPDATE users SET state = 'stopped' WHERE state = 'admin' AND id <> ALL($1::bigint[])", list(self.admins))
+            for r in await con.fetch(
+                    "UPDATE users SET state = 'admin', setup = NULL WHERE id = ANY($1::bigint[]) AND state <> 'admin' RETURNING id",
+                    list(self.admins)):
+                await self._cancel_pending(con, r["id"])
+
+    async def _add(self, con, user_id: int, source: str | None = None) -> None:
+        admin = user_id in self.admins
+        await con.execute(
+            "INSERT INTO users (id, source, state, setup) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+            user_id, None if admin else source, "admin" if admin else "active", None if admin else 1)
+
     async def activate(self, user_id: int) -> None:
         """Register or resume. Whatever was queued before a pause stays cancelled."""
         async with self.pool.acquire() as con, con.transaction():
-            await con.execute("INSERT INTO users (id) VALUES ($1) ON CONFLICT DO NOTHING", user_id)
+            await self._add(con, user_id)
             old = await con.fetchval("SELECT state FROM users WHERE id = $1 FOR UPDATE", user_id)
-            if old != "active":
+            if old not in ("active", "admin"):
                 await self._cancel_pending(con, user_id)
                 await con.execute("UPDATE users SET state = 'active' WHERE id = $1", user_id)
 
     async def deactivate(self, user_id: int, state: str = "stopped") -> None:
         async with self.pool.acquire() as con, con.transaction():
-            await con.execute("UPDATE users SET state = $2 WHERE id = $1", user_id, state)
+            await con.execute("UPDATE users SET state = $2 WHERE id = $1 AND state <> 'admin'", user_id, state)
             await self._cancel_pending(con, user_id)
 
     @staticmethod
@@ -131,14 +147,12 @@ class Database:
 
     async def user(self, user_id: int) -> asyncpg.Record:
         """The user's row, created on first contact so any button or command works."""
-        await self.pool.execute("INSERT INTO users (id) VALUES ($1) ON CONFLICT DO NOTHING", user_id)
+        await self._add(self.pool, user_id)
         return await self.pool.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
 
     async def register(self, user_id: int, source: str | None) -> None:
         """Remember what brought a new user. Someone already known keeps their first source."""
-        await self.pool.execute(
-            "INSERT INTO users (id, source) VALUES ($1, $2) ON CONFLICT DO NOTHING", user_id, source
-        )
+        await self._add(self.pool, user_id, source)
 
     async def take_old_keyboard(self, user_id: int) -> bool:
         """True once for a user who still has the bottom keyboard of an older version."""
@@ -170,36 +184,6 @@ class Database:
                 "DELETE FROM user_topics WHERE user_id = $1 AND topic = ANY($2)", user_id, list(old - new)
             )
             await con.execute("INSERT INTO user_topics SELECT $1, unnest($2::text[])", user_id, list(new - old))
-        if new - old and user_id not in self.admins:
-            await self.follow_all()
-
-    async def follow_all(self) -> None:
-        """Add to each admin the whole domains that subscribers chose and this admin was not given before."""
-        for admin in self.admins:
-            async with self.pool.acquire() as con, con.transaction():
-                if not await con.fetchval("SELECT follow_all FROM users WHERE id = $1 FOR UPDATE", admin):
-                    continue  # turned off, or never opened the bot
-                added = [r["domain"] for r in await con.fetch(
-                    """INSERT INTO followed (user_id, domain, told)
-                       SELECT DISTINCT $1::bigint, split_part(ut.topic, '.', 1),
-                              EXISTS (SELECT 1 FROM user_topics WHERE user_id = $1 AND topic = split_part(ut.topic, '.', 1))
-                       FROM user_topics ut WHERE ut.user_id <> ALL($2::bigint[])
-                       ON CONFLICT DO NOTHING RETURNING domain""", admin, list(self.admins)
-                )]
-                await con.execute(
-                    "DELETE FROM user_topics WHERE user_id = $1 AND split_part(topic, '.', 1) = ANY($2)", admin, added)
-                await con.execute("INSERT INTO user_topics SELECT $1, unnest($2::text[])", admin, added)
-
-    async def new_followed(self) -> dict[int, list[str]]:
-        """{admin: domains added since the last time this was asked}."""
-        found: dict[int, list[str]] = {}
-        for r in await self.pool.fetch("UPDATE followed SET told = true WHERE NOT told RETURNING user_id, domain"):
-            found.setdefault(r["user_id"], []).append(r["domain"])
-        return found
-
-    async def toggle_follow_all(self, user_id: int) -> None:
-        await self.pool.execute("UPDATE users SET follow_all = NOT follow_all WHERE id = $1", user_id)
-        await self.follow_all()
 
     # ---- who the users are, and inviting them to the channel (invite.py) ----
 
@@ -465,6 +449,7 @@ class Database:
         if text:
             where = "(strpos(lower(name), lower($1)) > 0 OR strpos(lower(username), lower($1)) > 0 OR id::text = $1)"
             args = [text]
+        where += " AND state <> 'admin'"
         total = await self.pool.fetchval(f"SELECT count(*) FROM users WHERE {where}", *args)
         rows = await self.pool.fetch(
             f"""SELECT id, name, username, state, in_channel, places, setup, source,
@@ -654,7 +639,8 @@ class Database:
     async def cv_asked(self) -> tuple[int, int]:
         """How many want to hear of the CV feature, and how many of them asked in the last day."""
         return tuple(await self.pool.fetchrow(
-            """SELECT count(cv_notify_at), count(*) FILTER (WHERE cv_notify_at > now() - interval '1 day') FROM users"""))
+            """SELECT count(cv_notify_at), count(*) FILTER (WHERE cv_notify_at > now() - interval '1 day')
+               FROM users WHERE state <> 'admin'"""))
 
     async def received_job(self, user_id: int, job_id: int) -> asyncpg.Record | None:
         """A job this user received, with what they did with it."""
@@ -935,7 +921,7 @@ class Database:
     async def stats(self) -> asyncpg.Record:
         return await self.pool.fetchrow(
             """SELECT (SELECT count(*) FROM users WHERE state = 'active') AS active,
-                      (SELECT count(*) FROM users WHERE created_at > now() - interval '1 day') AS joined,
+                      (SELECT count(*) FROM users WHERE state <> 'admin' AND created_at > now() - interval '1 day') AS joined,
                       (SELECT count(*) FROM users WHERE state = 'active' AND setup IS NOT NULL) AS unfinished,
                       (SELECT count(*) FROM users WHERE state = 'stopped') AS stopped,
                       (SELECT count(*) FROM users WHERE state = 'blocked') AS blocked,
@@ -966,8 +952,6 @@ class Database:
                      AND split_part(jt.topic, '.', 1) = w.domain) AS jobs
                FROM (SELECT split_part(ut.topic, '.', 1) AS domain, count(DISTINCT ut.user_id) AS users
                      FROM user_topics ut JOIN users u ON u.id = ut.user_id AND u.state = 'active'
-                     WHERE NOT EXISTS (SELECT 1 FROM followed f  -- an admin's copy is not demand
-                                       WHERE f.user_id = ut.user_id AND f.domain = split_part(ut.topic, '.', 1))
                      GROUP BY 1) w
                ORDER BY w.users DESC, w.domain LIMIT $1""", limit
         )
@@ -975,7 +959,8 @@ class Database:
     async def sources(self, limit: int = 8) -> list[asyncpg.Record]:
         """What brought the users of the last 30 days."""
         return await self.pool.fetch(
-            """SELECT source, count(*) AS users FROM users WHERE created_at > now() - interval '30 days'
+            """SELECT source, count(*) AS users FROM users
+               WHERE state <> 'admin' AND created_at > now() - interval '30 days'
                GROUP BY source ORDER BY users DESC, source LIMIT $1""", limit
         )
 
@@ -1022,7 +1007,7 @@ class Database:
                       count(u.id) FILTER (WHERE EXISTS (SELECT 1 FROM user_topics WHERE user_id = u.id)) AS chose,
                       count(u.id) FILTER (WHERE u.in_channel) AS inside,
                       to_char(l.created_at AT TIME ZONE 'Africa/Cairo', 'FMDD/FMMM/YYYY') AS day
-               FROM links l LEFT JOIN users u ON u.source = l.code
+               FROM links l LEFT JOIN users u ON u.source = l.code AND u.state <> 'admin'
                WHERE NOT l.hidden AND ($1::int IS NULL OR l.id = $1)
                GROUP BY l.id ORDER BY {'joined DESC,' if best_first else ''} l.id""", link_id
         )

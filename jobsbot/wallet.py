@@ -21,6 +21,7 @@ from .config import Settings
 from .cvmake import LANGS, PRICES, Waiting, placed, ready
 from .db import Database
 from .orders import announce, who
+from .panel import PANEL
 from .screens import BLUE, GREEN, RED, View, button, keyboard
 from .telegram import ack, show
 
@@ -205,7 +206,7 @@ async def pay_panel(bot: Bot, db: Database) -> View:
     waiting = [button(f"💰 طلبات الشحن ({m['pending']})", "a:t:next", GREEN)] if m["pending"] else []
     return text, keyboard(
         waiting, [button("📱 رقم المحفظة", "a:pay:wallet"), button("🏦 حساب إنستاباي", "a:pay:instapay")],
-        [button("⭐ سعر النجوم", "a:pay:stars")], [button("🔄 تحديث", "a:pay"), button("🔙 الأرقام", "a:stats")])
+        [button("⭐ سعر النجوم", "a:pay:stars")], [button("🔄 تحديث", "a:pay"), PANEL])
 
 
 ASK_SETTING = {
@@ -396,6 +397,16 @@ def build_admin_part(parent: Router) -> None:
             log.warning("could not tell user %s of a decision: %s", row["user_id"], e)
         return f"✅ اتضاف {amount} ج." if amount else "❌ اترفض."
 
+    async def after_decision(db: Database):
+        more = (await db.money())["pending"]
+        return keyboard([button(f"💰 التحويل اللي بعده ({more})", "a:t:next", GREEN)] if more else [],
+                        [button("💳 الدفع والمحفظة", "a:pay"), PANEL])
+
+    @admin.message(Command("wallet"))
+    async def payments(message: Message, bot: Bot, db: Database):
+        text, markup = await pay_panel(bot, db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
     @admin.message(Waiting("adm"))
     async def typed(message: Message, bot: Bot, db: Database, settings: Settings, waiting: str):
         uid, text = message.from_user.id, " ".join((message.text or "").split())
@@ -406,7 +417,7 @@ def build_admin_part(parent: Router) -> None:
                 return
             await db.wait_for(uid, None)
             await message.answer(await decide(uid, int(topup_id), int(text), bot, db, settings),
-                                 reply_markup=keyboard([button("💳 الدفع", "a:pay")]))
+                                 reply_markup=await after_decision(db))
             return
         value = (text if re.fullmatch(r"[1-9]\d{0,4}", text) else None) if what == "stars" else read_account(what, text)
         if value is None:
@@ -459,7 +470,7 @@ def build_admin_part(parent: Router) -> None:
                 await ack(query, "تليجرام مقبلش الاسترجاع. الرصيد زي ما هو.", alert=True)
                 return
             await ack(query)
-            await show(query, bot, "↩️ النجوم رجعت للمشترك.")
+            await show(query, bot, "↩️ النجوم رجعت للمشترك.", keyboard([button("💳 الدفع والمحفظة", "a:pay"), PANEL]))
             return
         t = await db.topup(int(raw_id))
         if t is None or t["status"] != "pending":
@@ -469,7 +480,7 @@ def build_admin_part(parent: Router) -> None:
             await db.user(uid)
             await db.wait_for(uid, f"adm:amount:{raw_id}")
             await ack(query)
-            await bot.send_message(uid, f"✏️ وصلك كام فعلًا في طلب #{raw_id}؟ ابعت الرقم.")
+            await bot.send_message(uid, f"✏️ وصلك كام فعلًا في طلب #{raw_id}؟ ابعت الرقم.", reply_markup=keyboard([button("❌ إلغاء", "a:pay")]))
             return
         else:
             result = await decide(uid, int(raw_id), t["amount"] if action == "ok" else 0, bot, db, settings)
@@ -477,7 +488,7 @@ def build_admin_part(parent: Router) -> None:
         if t and isinstance(query.message, Message):
             text = f"{topup_card(t)[0]}\n\n<b>{result}</b>"
             try:
-                await (query.message.edit_caption(caption=text, parse_mode="HTML") if query.message.photo
-                       else query.message.edit_text(text, parse_mode="HTML"))
+                await (query.message.edit_caption(caption=text, parse_mode="HTML", reply_markup=await after_decision(db)) if query.message.photo
+                       else query.message.edit_text(text, parse_mode="HTML", reply_markup=await after_decision(db)))
             except TelegramAPIError as e:
                 log.info("card not changed: %s", e)

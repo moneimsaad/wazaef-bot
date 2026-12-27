@@ -211,7 +211,7 @@ def help_screen() -> View:
     return HELP, keyboard([button("🎯 اختار تخصصك", "sec", BLUE)], [button("🏠 الرئيسية", "home")])
 
 
-async def settings_screen(user_id: int, db: Database, admin: bool = False) -> View:
+async def settings_screen(user_id: int, db: Database) -> View:
     user = await db.user(user_id)
     active, general, quiet = user["state"] == "active", user["include_general"], user["quiet"]
     text = (
@@ -230,7 +230,6 @@ async def settings_screen(user_id: int, db: Database, admin: bool = False) -> Vi
         [button(PLACE, "pl"), button(EXP, "exp")],
         [button(WORK, "work"), button("🪄 ضبط خطوة بخطوة", "setup")],
         [button("🗑 حذف بياناتي", "del", RED)],
-        [button("👑 لوحة الأدمن", "a:stats", BLUE)] if admin else [],
         [button("🏠 الرئيسية", "home")],
     )
 

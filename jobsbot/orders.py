@@ -12,6 +12,7 @@ from .admin import IsAdmin
 from .config import Settings
 from .cvmake import HOME, LANGS, STATUS, Waiting, details, file_of, preview
 from .db import Database
+from .panel import PANEL
 from .screens import BLUE, GREEN, MY, RED, View, button, keyboard
 from .telegram import ack, show
 
@@ -32,7 +33,7 @@ def order_card(o: dict) -> View:
     phone = re.sub(r"\D", "", o["data"].get("phone") or "")
     phone = "2" + phone if re.fullmatch(r"01\d{9}", phone) else phone
     chat = [InlineKeyboardButton(text="💬 كلّمه واتساب", url=f"https://wa.me/{phone}")] if phone else []
-    back = [button("📋 كل الطلبات", "a:o"), button("🔙 الأرقام", "a:stats")]
+    back = [button("📋 كل الطلبات", "a:o"), PANEL]
     if o["status"] not in OPEN:
         return text, keyboard(chat, back)
     return text, keyboard(
@@ -48,7 +49,7 @@ async def list_card(db: Database) -> View:
     return text, keyboard(
         *([button(f"#{o['id']} • {(o['name'] or '')[:24]} • {LANGS[o['lang']]} • {STATUS[o['status']][:2].strip()}", f"a:o:card:{o['id']}")]
           for o in orders),
-        [button("🔄 تحديث", "a:o"), button("🔙 الأرقام", "a:stats")])
+        [button("🔄 تحديث", "a:o"), PANEL])
 
 
 async def send_material(admin_id: int, o: dict, bot: Bot) -> None:
@@ -158,6 +159,11 @@ def build_orders_router() -> Router:
         return text, keyboard(
             [button("✅ سلّم للمشترك", f"a:o:send:{number}", GREEN)] if count else [],
             [button("🗑 ابدأ من الأول", f"a:o:give:{number}")] if count else [], [button("❌ إلغاء", f"a:o:card:{number}")])
+
+    @admin.message(Command("orders"))
+    async def all_orders(message: Message, db: Database):
+        text, markup = await list_card(db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
     @admin.message(Waiting("give"))
     async def finished_file(message: Message, db: Database, waiting: str):

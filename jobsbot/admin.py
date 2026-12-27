@@ -8,7 +8,6 @@ from aiogram.types import (
     BotCommand,
     CallbackQuery,
     CopyTextButton,
-    ForceReply,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
@@ -18,10 +17,12 @@ from aiogram.types import (
 from . import cv
 from .check import report, run_checks
 from .config import Settings
+from .cvmake import Waiting
 from .db import INVITES_PER_DAY, Database
 from .groups import read_groups
 from .ingest import Post, ingest
 from .invite import card, channel_of
+from .panel import PANEL, back_to, panel_card, section_card
 from .places import PLACES
 from .render import REPORT_REASONS, job_message
 from .screens import BLUE, GREEN, RED, button, grid, rows_of, keyboard
@@ -31,14 +32,14 @@ from .telegram import ack, bot_name, show
 REASONS = {"no_topic": "التخصص مش واضح", "no_contact": "مفيش وسيلة تواصل", "rules": "ممكن يكون مخالف لقواعد النشر",
            "reports": "المشتركين بلّغوا عنه"}
 ADMIN_COMMANDS = [
-    BotCommand(command="stats", description="أدمن: الأرقام"),
-    BotCommand(command="users", description="أدمن: المشتركين"),
-    BotCommand(command="links", description="أدمن: لينك لكل جروب"),
-    BotCommand(command="invite", description="أدمن: كارت الاشتراك في القناة"),
-    BotCommand(command="review", description="أدمن: مراجعة الإعلانات"),
-    BotCommand(command="post", description="أدمن: نشر إعلان"),
-    BotCommand(command="broadcast", description="أدمن: رسالة لكل المشتركين"),
-    BotCommand(command="check", description="أدمن: فحص التشغيل"),
+    BotCommand(command="start", description="👑 لوحة الأدمن"),
+    BotCommand(command="orders", description="طلبات الـ CV"),
+    BotCommand(command="wallet", description="الدفع والمحفظة"),
+    BotCommand(command="review", description="مراجعة الوظايف"),
+    BotCommand(command="users", description="المشتركين"),
+    BotCommand(command="links", description="لينكات الجروبات"),
+    BotCommand(command="stats", description="الأرقام"),
+    BotCommand(command="check", description="فحص التشغيل"),
 ]
 
 
@@ -70,31 +71,21 @@ async def stats_card(db: Database):
         f"محتاج مراجعة: {s['review']}\n"
         f"آخر قراءة لصفحة القناة: {page}"
     )
-    review = [button(f"🔎 مراجعة ({s['review']})", "a:review", BLUE)] if s["review"] else []
-    return text, keyboard(review, [button("👥 المشتركين", "a:users:all:0"), button("📢 كارت القناة", "a:invite")],
-                          [button("💳 الدفع والمحفظة" + (f" ({s['topups']})" if s["topups"] else ""), "a:pay", BLUE if s["topups"] else None)],
-                          [button("📄 طلبات الـ CV" + (f" ({s['orders']})" if s["orders"] else ""), "a:o", BLUE if s["orders"] else None)],
-                          [button("🎯 متابعة كل المجالات", "a:follow")],
-                          [button("🔗 لينكات الجروبات", "a:links:0"), button("🔥 إعلان الـ CV", "a:cv")],
-                          [button("📈 الطلب والمصادر", "a:growth"), button("🔄 تحديث", "a:stats")])
+    return text, keyboard([button("📈 الطلب والمصادر", "a:growth"), button("🔄 تحديث", "a:stats")], [PANEL])
 
 
-async def follow_card(user_id: int, db: Database):
-    on = (await db.user(user_id))["follow_all"]
-    domains = {t.split(".")[0] for t in await db.topics(user_id)}
-    return (
-        "<b>🎯 متابعة كل المجالات</b>\n\n"
-        "أي مجال مشترك يختاره بيتضاف لحسابك إنت كمان كله، ووظايفه بتوصلك.\n\n"
-        f"<b>الحالة:</b> {'🟢 شغالة' if on else '⏸ متوقفة'}\n"
-        f"<b>في حسابك:</b> {len(domains)} مجال\n\n"
-        "<i>المجال اللي تشيله من «تخصصاتي» مبيرجعش تاني. ومحافظتك وخبرتك ونوع الشغل بيفلتروا الوظايف عندك زي أي مشترك.</i>",
-        keyboard([button("⏸ وقّفها", "a:follow:turn", RED) if on else button("▶️ شغّلها", "a:follow:turn", GREEN)],
-                 [button("🎯 تخصصاتي", "mine"), button("🔙 الأرقام", "a:stats")]),
-    )
+# What the admin is asked to send: a:new:<key> -> (question, the section it belongs to)
+ASK = {
+    "post": ("📝 ابعت نص الوظيفة في رسالة واحدة، زي ما بتنزل في القناة.", "jobs"),
+    "cast": ("📣 ابعت الرسالة اللي عايزها توصل للمشتركين، نص أو صورة.\n\nهتشوفها الأول، ومش هتتبعت غير لما تأكد.", "ads"),
+    "find": ("🔍 اكتب اسم المشترك أو اليوزر بتاعه.", "users"),
+    "link": ("🔗 ابعت اسم الجروب ولينكه، زي:\nوظائف القاهرة - https://www.facebook.com/groups/123/\n\n"
+             "ممكن كذا جروب، كل واحد في سطر. أو الاسم بس لو مش جروب فيسبوك.", "users"),
+}
 
 
+NOTHING = "مفيش وظايف محتاجة مراجعة 👌"
 SHARED = "مشاركة وظيفة من مشترك"
-ASK_NAME = "🔗 ابعت اسم الجروب ولينكه، زي:\nوظائف القاهرة - https://www.facebook.com/groups/123/\n\nممكن كذا جروب، كل واحد في سطر. أو الاسم بس لو مش جروب فيسبوك."
 LINKS_PAGE = 10
 
 
@@ -113,10 +104,10 @@ async def links_card(page: int, db: Database, best_first: bool = False):
     if page + 1 < pages:
         pager.append(button("اللي بعد ▶️", f"a:{here}:{page + 1}"))
     return text, keyboard(
-        [button("🆕 لينك جديد", "a:newlink", GREEN)], *grid([button(f"{x['code']} • {x['name'][:36]}", f"a:link:{x['id']}") for x in shown]),
+        [button("🆕 لينك جديد", "a:new:link", GREEN)], *grid([button(f"{x['code']} • {x['name'][:36]}", f"a:link:{x['id']}") for x in shown]),
         pager,
-        [button("🔢 رتّب بالرقم", "a:links:0") if best_first else button("🏆 الأكتر مشتركين", "a:top:0"),
-         button("🔙 الأرقام", "a:stats")],
+        [button("🔢 رتّب بالرقم", "a:links:0") if best_first else button("🏆 الأكتر مشتركين", "a:top:0")],
+        back_to("users"),
     )
 
 
@@ -139,7 +130,7 @@ async def link_card(link_id: int, bot: Bot, db: Database):
     return text, keyboard(
         [InlineKeyboardButton(text="📋 انسخ اللينك", copy_text=CopyTextButton(text=url), style=BLUE)],
         [button("🔄 تحديث", f"a:link:{x['id']}"), button("🗑 شيله", f"a:unlink:{x['id']}", RED)],
-        [button("🔙 اللينكات", "a:links:0")],
+        [button("🔙 اللينكات", "a:links:0"), PANEL],
     )
 
 
@@ -177,7 +168,7 @@ async def people_card(which: str, page: int, db: Database, taxonomy: Taxonomy, t
     if text and total > len(users):
         body += f"\n\nدول أول {len(users)}. اكتب اسم أدق."
     elif not text:
-        body += "\n\n<i>دوس على الاسم تفتح الشات. للبحث: /users واسم الشخص</i>"
+        body += "\n\n<i>دوس على الاسم تفتح الشات.</i>"
     pager = []
     if not text and page:
         pager.append(button("◀️ اللي قبل", f"a:users:{which}:{page - 1}"))
@@ -185,13 +176,13 @@ async def people_card(which: str, page: int, db: Database, taxonomy: Taxonomy, t
         pager.append(button("اللي بعد ▶️", f"a:users:{which}:{page + 1}"))
     filters = [button(name, f"a:users:{key}:0", BLUE if key == which and not text else None)
                for key, name in PEOPLE_NAMES.items()]
-    return body, keyboard(pager, filters[:2], filters[2:], [button("🔙 الأرقام", "a:stats")])
+    return body, keyboard(pager, filters[:2], filters[2:], [button("🔍 ابحث عن مشترك", "a:new:find")], back_to("users"))
 
 
 async def invite_card(db: Database, settings: Settings):
     channel, per_day, s = channel_of(settings), await db.option("invites", INVITES_PER_DAY), await db.invite_stats()
     if channel is None:
-        return ("مفيش قناة عامة. حط ‎@اسم_القناة في SOURCE_CHANNELS.", keyboard([button("🔙 الأرقام", "a:stats")]))
+        return ("مفيش قناة عامة. حط ‎@اسم_القناة في SOURCE_CHANNELS.", keyboard(back_to("ads")))
     text = (
         "<b>📢 كارت الاشتراك في القناة</b>\n\n"
         f"بيتبعت للمشتركين في البوت اللي مش في @{channel}، من 10 الصبح لـ 10 بالليل. "
@@ -206,7 +197,7 @@ async def invite_card(db: Database, settings: Settings):
              for n in (1, 2, 3, 4, 6)]
     switch = [button("⏸ وقف الكارت", "a:invites:0", RED)] if per_day else []
     return text + "\n\nكام مرة في اليوم؟", keyboard(
-        times, switch, [button("👁 شوف الكارت", "a:sample")], [button("🔙 الأرقام", "a:stats")]
+        times, switch, [button("👁 شوف الكارت", "a:sample")], back_to("ads")
     )
 
 
@@ -223,13 +214,13 @@ async def growth_card(db: Database, taxonomy: Taxonomy):
         "\n\n<b>المشتركين الجداد جم منين</b> (آخر 30 يوم)\n" + ("\n".join(sources) or "لسه مفيش") +
         "\n\n<i>عشان تقيس إعلان، اعمله لينك من «لينكات الجروبات»</i>"
     )
-    return text, keyboard([button("🔗 لينكات الجروبات", "a:links:0")], [button("🔙 الأرقام", "a:stats")])
+    return text, keyboard([button("🔗 لينكات الجروبات", "a:links:0")], back_to("users"))
 
 
 async def broadcast_card(broadcast_id: int, db: Database):
     b = await db.broadcast(broadcast_id)
     if b is None:
-        return "الرسالة دي مش موجودة.", keyboard([button("📊 الأرقام", "a:stats")])
+        return "الرسالة دي مش موجودة.", keyboard(back_to("ads"))
     title = f"<b>📣 رسالة جماعية #{b['id']}</b>\n\n"
     progress = f"وصلت لـ {b['sent']} من {b['total']}، وفشلت مع {b['failed']}."
     if b["status"] == "draft":
@@ -240,9 +231,9 @@ async def broadcast_card(broadcast_id: int, db: Database):
     if b["status"] == "sending":
         return (
             f"{title}⏳ بتتبعت.\n{progress}\n\n<i>اللي مشغل ساعات الهدوء هتوصله الصبح.</i>",
-            keyboard([button("🔄 تحديث", f"b:card:{b['id']}"), button("⛔ وقف الإرسال", f"b:stop:{b['id']}", RED)]),
+            keyboard([button("🔄 تحديث", f"b:card:{b['id']}"), button("⛔ وقف الإرسال", f"b:stop:{b['id']}", RED)], back_to("ads")),
         )
-    return title + ("⛔ اتوقفت.\n" if b["status"] == "stopped" else "✅ خلصت.\n") + progress, None
+    return title + ("⛔ اتوقفت.\n" if b["status"] == "stopped" else "✅ خلصت.\n") + progress, keyboard(back_to("ads"))
 
 
 async def review_card(job, db: Database, taxonomy: Taxonomy):
@@ -253,7 +244,7 @@ async def review_card(job, db: Database, taxonomy: Taxonomy):
         text += "\n\n<b>البلاغات:</b>\n" + "\n".join(f"{REPORT_REASONS[r]}: {n}" for r, n in counts.items())
     rows = [[button("✅ نشر", f"r:ok:{job['id']}", GREEN)]] if topics else []
     rows.append([button("🎯 تحديد التخصص", f"r:cat:{job['id']}"), button("❌ رفض", f"r:no:{job['id']}", RED)])
-    return text, keyboard(*rows)
+    return text, keyboard(*rows, back_to("jobs"))
 
 
 def picker(job_id: int, action: str, rest: list[str], taxonomy: Taxonomy) -> InlineKeyboardMarkup:
@@ -277,15 +268,107 @@ def picker(job_id: int, action: str, rest: list[str], taxonomy: Taxonomy) -> Inl
     return keyboard(*(rows_of(buttons, 3) if action == "cat" else grid(buttons)), whole, [button("🔙 رجوع", back), button("❌ رفض", f"r:no:{job_id}", RED)])
 
 
+CHECKED = keyboard([button("🔄 افحص تاني", "a:check"), PANEL])
+
+
+async def leave_question(handler, query: CallbackQuery, data: dict):
+    """A button of the panel means the admin moved on, so what they type next is no answer."""
+    await data["db"].wait_for(query.from_user.id, None)
+    return await handler(query, data)
+
+
+def build_admin_home() -> Router:
+    """Whatever else an admin sends or presses opens the panel, not the screens of a subscriber."""
+    home = Router()
+    home.message.filter(IsAdmin(), F.chat.type == "private")
+    home.callback_query.filter(IsAdmin())
+
+    @home.message(~F.text.regexp(r"^/(start\s+\S|id\b)"))  # a link of the bot still opens what it points to
+    async def anything(message: Message, db: Database):
+        await db.user(message.from_user.id)
+        text, markup = await panel_card(db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+    @home.callback_query(F.data.regexp(r"^(home|set|stop|resume|setup|help|a)(:|$)"))
+    async def old_button(query: CallbackQuery, bot: Bot, db: Database):
+        await db.user(query.from_user.id)
+        await db.wait_for(query.from_user.id, None)
+        await ack(query)
+        await show(query, bot, *await panel_card(db))
+
+    return home
+
+
 def build_admin_router() -> Router:
     admin = Router()
     admin.message.filter(IsAdmin(), F.chat.type == "private")
     admin.callback_query.filter(IsAdmin())
+    admin.callback_query.middleware(leave_question)
 
-    @admin.message(Command("stats", "admin"))
+    @admin.callback_query(F.data.regexp(r"^a:(home|m:(jobs|users|ads))$"))
+    async def sections(query: CallbackQuery, bot: Bot, db: Database):
+        _, _, section = query.data.partition("a:m:")
+        await ack(query)
+        await show(query, bot, *await (section_card(section, db) if section else panel_card(db)))
+
+    @admin.message(Command("stats"))
     async def stats(message: Message, db: Database):
         text, markup = await stats_card(db)
         await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+    async def publish(message: Message, source: Message, text: str, db: Database, settings: Settings, taxonomy: Taxonomy) -> None:
+        status = await ingest(Post.from_message(source, text), db, settings, taxonomy, manual=True)
+        await message.answer({
+            "published": "✅ اتنشر واتضاف لطابور الإرسال.",
+            "review": "🔎 البوت مش متأكد من الإعلان ده، ومحتاج مراجعتك.",
+            "duplicate": "♻️ الإعلان ده متسجل قبل كده.",
+            "archived": "الإعلان ده أقدم من المدة المسموحة.",
+            "ignored": "مفيش نص إعلان في الرسالة دي.",
+            "seen": "♻️ الرسالة دي متسجلة قبل كده.",
+        }[status], reply_markup=keyboard([button("🔎 راجعه", "a:review", GREEN)] if status == "review" else [],
+                                         [button("📝 انشر وظيفة تانية", "a:new:post")], back_to("jobs")))
+
+    async def draft(message: Message, source: Message, bot: Bot, db: Database) -> bool:
+        """Show the message as subscribers will get it, and ask to confirm."""
+        try:
+            await bot.copy_message(message.chat.id, message.chat.id, source.message_id)
+        except TelegramBadRequest:
+            await message.answer("النوع ده من الرسايل مينفعش يتبعت. جرّب نص أو صورة.", reply_markup=keyboard([button("❌ إلغاء", "a:m:ads")]))
+            return False
+        text, markup = await broadcast_card(await db.draft_broadcast(message.chat.id, source.message_id), db)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+        return True
+
+    async def ask(message: Message, what: str, db: Database) -> None:
+        await db.user(message.from_user.id)
+        await db.wait_for(message.from_user.id, f"do:{what}")
+        await message.answer(ASK[what][0], reply_markup=keyboard([button("❌ إلغاء", f"a:m:{ASK[what][1]}")]))
+
+    @admin.callback_query(F.data.regexp(r"^a:new:(post|cast|find|link)$"))
+    async def ask_for(query: CallbackQuery, bot: Bot, db: Database):
+        what = query.data.split(":")[2]
+        await db.user(query.from_user.id)
+        await db.wait_for(query.from_user.id, f"do:{what}")
+        await ack(query)
+        await show(query, bot, ASK[what][0], keyboard([button("❌ إلغاء", f"a:m:{ASK[what][1]}")]))
+
+    @admin.message(Waiting("do"))
+    async def answered(message: Message, bot: Bot, db: Database, settings: Settings, taxonomy: Taxonomy, waiting: str):
+        what, text = waiting.split(":")[1], message.text or message.caption or ""
+        if what != "cast" and not text.strip():
+            await ask(message, what, db)
+            return
+        if what == "cast":
+            if not await draft(message, message, bot, db):
+                return
+        elif what == "post":
+            await publish(message, message, text, db, settings, taxonomy)
+        elif what == "link":
+            await new_link(message, bot, db, text)
+        else:
+            view = await people_card("all", 0, db, taxonomy, text.strip().lstrip("@"))
+            await message.answer(view[0], reply_markup=view[1], parse_mode="HTML")
+        await db.wait_for(message.from_user.id, None)
 
     @admin.message(Command("post"))
     async def post(message: Message, command: CommandObject, db: Database, settings: Settings, taxonomy: Taxonomy):
@@ -293,37 +376,21 @@ def build_admin_router() -> Router:
         if not text and message.reply_to_message:
             source = message.reply_to_message
             text = source.text or source.caption
-        if not text:
-            await message.answer("اكتب الإعلان بعد /post أو رد بـ /post على رسالة فيها الإعلان.")
-            return
-        status = await ingest(Post.from_message(source, text), db, settings, taxonomy, manual=True)
-        await message.answer({
-            "published": "✅ اتنشر واتضاف لطابور الإرسال.",
-            "review": "🔎 محتاج مراجعة: /review",
-            "duplicate": "♻️ الإعلان ده متسجل قبل كده.",
-            "archived": "الإعلان ده أقدم من المدة المسموحة.",
-            "ignored": "مفيش نص إعلان في الرسالة دي.",
-            "seen": "♻️ الرسالة دي متسجلة قبل كده.",
-        }[status])
+        await (publish(message, source, text, db, settings, taxonomy) if text else ask(message, "post", db))
 
     @admin.message(Command("check"))
     async def check(message: Message, bot: Bot, settings: Settings):
         await message.answer("🔍 بفحص...")
-        await message.answer(report(await run_checks(bot, settings)))
+        await message.answer(report(await run_checks(bot, settings)), reply_markup=CHECKED)
+
+    @admin.callback_query(F.data == "a:check")
+    async def check_button(query: CallbackQuery, bot: Bot, settings: Settings):
+        await ack(query, "🔍 بفحص...")
+        await show(query, bot, "<b>🩺 فحص التشغيل</b>\n\n" + escape(report(await run_checks(bot, settings))), CHECKED)
 
     @admin.message(Command("broadcast"))
     async def broadcast(message: Message, bot: Bot, db: Database):
-        source = message.reply_to_message
-        if source is None:
-            await message.answer("اكتب الرسالة هنا (نص أو صورة) زي ما عايزها توصل، وبعدها رد عليها بـ /broadcast")
-            return
-        try:
-            await bot.copy_message(message.chat.id, message.chat.id, source.message_id)
-        except TelegramBadRequest:
-            await message.answer("النوع ده من الرسايل مينفعش يتبعت.")
-            return
-        text, markup = await broadcast_card(await db.draft_broadcast(message.chat.id, source.message_id), db)
-        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+        await (draft(message, message.reply_to_message, bot, db) if message.reply_to_message else ask(message, "cast", db))
 
     @admin.callback_query(F.data.regexp(r"^b:(go|stop|card):\d{1,18}$"))
     async def broadcast_action(query: CallbackQuery, bot: Bot, db: Database):
@@ -366,18 +433,6 @@ def build_admin_router() -> Router:
         text, markup = await links_card(0, db)
         await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
-    @admin.message(F.reply_to_message.text == ASK_NAME, F.text, ~F.text.startswith("/"))
-    async def link_name(message: Message, bot: Bot, db: Database):
-        if message.text.strip():
-            await new_link(message, bot, db, message.text)
-
-    @admin.callback_query(F.data == "a:newlink")
-    async def ask_link(query: CallbackQuery, bot: Bot):
-        await ack(query)
-        await bot.send_message(
-            query.from_user.id, ASK_NAME, reply_markup=ForceReply(input_field_placeholder="مثلًا: وظائف القاهرة")
-        )
-
     @admin.callback_query(F.data.regexp(r"^a:(links|top|link|unlink):\d{1,8}$"))
     async def link_action(query: CallbackQuery, bot: Bot, db: Database):
         _, action, number = query.data.split(":")
@@ -408,15 +463,6 @@ def build_admin_router() -> Router:
             await bot.send_message(query.from_user.id, text, reply_markup=markup, parse_mode="HTML",
                                    link_preview_options=LinkPreviewOptions(is_disabled=True))
 
-    @admin.callback_query(F.data.in_({"a:follow", "a:follow:turn"}))
-    async def follow(query: CallbackQuery, bot: Bot, db: Database):
-        uid = query.from_user.id
-        if query.data == "a:follow:turn":
-            await db.user(uid)
-            await db.toggle_follow_all(uid)
-        await ack(query)
-        await show(query, bot, *await follow_card(uid, db))
-
     @admin.callback_query(F.data == "a:cv")
     async def cv_panel(query: CallbackQuery, bot: Bot, db: Database):
         await ack(query)
@@ -439,7 +485,7 @@ def build_admin_router() -> Router:
             await ack(query, "مفيش قناة عامة في SOURCE_CHANNELS.", alert=True)
             return
         await ack(query)
-        back = [button("🔙 إعلان الـ CV", "a:cv")]
+        back = [button("🔙 رجوع", "a:cv"), PANEL]
         if query.data == "a:cvpost":
             await cv.send_poster(bot, query.from_user.id, cv.CHANNEL_TEXT, cv.channel_buttons(username))
             await bot.send_message(
@@ -459,7 +505,7 @@ def build_admin_router() -> Router:
     async def review(message: Message, db: Database, taxonomy: Taxonomy):
         job = await db.next_review()
         if job is None:
-            await message.answer("مفيش إعلانات محتاجة مراجعة 👌")
+            await message.answer(NOTHING, reply_markup=keyboard(back_to("jobs")))
             return
         text, markup = await review_card(job, db, taxonomy)
         await message.answer(text, reply_markup=markup, parse_mode="HTML")
@@ -470,8 +516,11 @@ def build_admin_router() -> Router:
         if query.data == "a:growth":
             await show(query, bot, *await growth_card(db, taxonomy))
             return
-        job = await db.next_review() if query.data == "a:review" else None
-        await show(query, bot, *(await review_card(job, db, taxonomy) if job else await stats_card(db)))
+        if query.data == "a:stats":
+            await show(query, bot, *await stats_card(db))
+            return
+        job = await db.next_review()
+        await show(query, bot, *(await review_card(job, db, taxonomy) if job else (NOTHING, keyboard(back_to("jobs")))))
 
     @admin.callback_query(F.data.startswith("r:"))
     async def review_action(query: CallbackQuery, bot: Bot, db: Database, taxonomy: Taxonomy):
@@ -498,7 +547,7 @@ def build_admin_router() -> Router:
         await ack(query, result)
         following = await db.next_review()
         if following is None:
-            await show(query, bot, result + "\nخلصت المراجعة 👌", keyboard([button("📊 الأرقام", "a:stats")]))
+            await show(query, bot, result + "\nخلصت المراجعة 👌", keyboard(back_to("jobs")))
         else:
             await show(query, bot, *await review_card(following, db, taxonomy))
 

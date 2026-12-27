@@ -5,6 +5,7 @@ from urllib.parse import quote
 from aiogram import Bot
 from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from .panel import back_to
 from .screens import BLUE, GREEN, View, button, keyboard
 
 POSTER = Path(__file__).with_name("cv.jpg")
@@ -54,12 +55,12 @@ def channel_buttons(username: str) -> InlineKeyboardMarkup:
 
 def admin_screen(asked: int, today: int, username: str | None) -> View:
     return (
-        "<b>🔥 إعلان ميزة الـ CV</b>\n\n"
+        "<b>🔥 إعلان «إحنا هنقدّملك» (قريبًا)</b>\n\n"
         f"حجزوا مكان: <b>{asked}</b> (آخر 24 ساعة: {today})\n\n"
         f"<b>لينك الإعلان:</b>\n<code>https://t.me/{username}?start=cv</code>\n"
         "بيفتح الإعلان بالصورة على طول. وللجروبات زوّد رقم الجروب عشان تعرف مين جه منين، زي:\n"
         f"<code>https://t.me/{username}?start=cv-01</code>\n\n"
         "الرسالة والبوست هتشوفهم الأول وتأكد قبل ما يتبعتوا.",
         keyboard([button("📣 رسالة لكل المشتركين", "a:cvsend", BLUE)], [button("📢 بوست في القناة", "a:cvpost", BLUE)],
-                 [button("🔄 تحديث", "a:cv"), button("🔙 الأرقام", "a:stats")]),
+                 back_to("ads")),
     )

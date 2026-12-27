@@ -14,7 +14,6 @@ from aiogram.types import ForceReply, InlineKeyboardMarkup, ReplyKeyboardRemove
 
 from jobsbot import cv
 from jobsbot import screens as ui
-from jobsbot.__main__ import tell_followed
 from jobsbot.channel import ChannelEditor
 from jobsbot.check import run_checks
 from jobsbot.config import Settings
@@ -1139,16 +1138,11 @@ async def test_admin_sees_the_subscribers(feed, make, db, tg, inviter):
     await feed(make.press(1, "set"))
     assert "a:stats" not in pressed(tg.last_view())
     await feed(make.press(ADMIN, "set"))
-    assert "a:stats" in pressed(tg.last_view())
+    assert "a:home" in pressed(tg.last_view()) and "gen" not in pressed(tg.last_view())
 
 
 async def test_a_link_for_each_group(feed, make, db, tg):
-    await feed(make.press(ADMIN, "a:newlink"))
-    asked = tg.last_view()
-    assert isinstance(asked.reply_markup, ForceReply)
-    answer = make.text(ADMIN, " وظائف  القاهرة <1> ", reply_to_message={
-        "message_id": 1, "date": 1, "chat": {"id": ADMIN, "type": "private"}, "text": asked.text})
-    await feed(answer)
+    await feed(make.press(ADMIN, "a:new:link"), make.text(ADMIN, " وظائف  القاهرة <1> "))
     assert "t.me/TestBot?start=01<" in tg.last_view().text and "وظائف القاهرة &lt;1&gt;" in tg.last_view().text
     copy = [b.copy_text.text for row in tg.last_view().reply_markup.inline_keyboard for b in row if b.copy_text]
     assert copy == ["https://t.me/TestBot?start=01"]
@@ -1289,33 +1283,77 @@ async def test_cv_ad_link_and_channel_post(feed, make, db, tg, settings, taxonom
     assert await db.pool.fetchval("SELECT count(*) FROM jobs") == 0
 
 
-async def test_admin_follows_what_subscribers_choose(feed, make, post, db, sender, tg, bot, taxonomy):
-    await subscribe(feed, make, 1)
-    await feed(make.press(1, "w:f58"))  # before the feature
-    await subscribe(feed, make, ADMIN)
-    await feed(make.press(ADMIN, "t:f59.s1"))  # one specialty of a domain that will be added whole
-    db.admins = frozenset({ADMIN, 555})  # 555 never opened the bot
-    await tell_followed(bot, db, taxonomy)
-    assert await db.topics(ADMIN) == {"f58", "f59.s1"} and "محاسبة" in tg.sent(ADMIN)[-1]
-    await feed(make.press(1, f"t:{R}"), make.press(1, "w:f59"))
-    assert await db.topics(ADMIN) == {"f58", "f59", "f9"}
-    await tell_followed(bot, db, taxonomy)
-    count = len(tg.sent(ADMIN))
-    await tell_followed(bot, db, taxonomy)
-    assert len(tg.sent(ADMIN)) == count  # told once
-    await post("مطلوب محامي\nhr@b.com")
+async def test_an_admin_is_no_subscriber(feed, make, post, db, sender, tg, inviter):
+    await db.set_admins(())
+    await subscribe(feed, make, ADMIN, R)  # was a subscriber before
+    await subscribe(feed, make, 1, R)
+    await post(REACT.format(1))
+    await db.set_admins({ADMIN})
+    await feed(make.text(ADMIN, "/start"), make.press(ADMIN, "resume"), make.press(ADMIN, "home"), make.press(ADMIN, "a:follow"))
+    assert "لوحة الأدمن" in tg.last_view().text
+    await post(REACT.format(2))
     await drain(db, sender)
-    assert any("مطلوب محامي" in t for t in tg.sent(ADMIN))
-    assert {r["domain"]: r["users"] for r in await db.demand()}["f58"] == 1  # the admin's copy is not demand
+    await inviter.step()
+    assert len(jobs(tg, 1)) == 2 and not jobs(tg, ADMIN) and not cards(tg, ADMIN) and len(cards(tg, 1)) == 1
+    s = await db.stats()
+    assert (s["active"], s["joined"], s["stopped"], s["blocked"]) == (1, 1, 0, 0)
+    assert (await db.people("all", 0, 10))[0] == 1 and (await db.people("all", 0, 10, str(ADMIN)))[0] == 0
+    assert sum(r["users"] for r in await db.demand()) == sum(r["users"] for r in await db.sources()) == 1
+    await db.deactivate(ADMIN, "blocked")
+    assert (await db.user(ADMIN))["state"] == "admin"
+    await db.set_admins({5})  # not an admin any more: nothing arrives before they press Start
+    assert (await db.user(ADMIN))["state"] == "stopped" and (await db.user(5))["state"] == "admin"
 
-    await feed(make.press(ADMIN, "x:f58:0"), make.press(1, "x:f58:0"), make.press(1, "w:f58"))
-    assert "f58" not in await db.topics(ADMIN)  # removed by the admin: stays removed
-    await feed(make.press(ADMIN, "a:follow:turn"), make.press(1, "w:f60"))
-    assert "f60" not in await db.topics(ADMIN)
-    await feed(make.press(1, "a:follow:turn"))  # not an admin
-    assert "f60" not in await db.topics(ADMIN)
-    await feed(make.press(ADMIN, "a:follow:turn"))
-    assert "f60" in await db.topics(ADMIN) and await db.topics(1) == {R, "f58", "f59", "f60"}
+
+async def test_admin_does_everything_with_buttons(feed, make, db, tg):
+    await subscribe(feed, make, 1, R)
+    await db.set_name(1, "منى", None)
+    await feed(make.text(ADMIN, "أهلًا"))
+    assert "مفيش حاجة مستنياك" in tg.last_view().text
+    await feed(make.press(ADMIN, "a:new:post"), make.text(ADMIN, REACT.format(1)))
+    assert "اتنشر" in tg.sent(ADMIN)[-1] and "a:m:jobs" in pressed(tg.last_view())
+    await feed(make.press(ADMIN, "a:new:find"), make.text(ADMIN, "منى"))
+    assert "منى" in tg.last_view().text and "a:m:users" in pressed(tg.last_view())
+    await feed(make.press(ADMIN, "a:new:cast"), make.text(ADMIN, "كل سنة وانتم طيبين"))
+    assert "b:go:1" in pressed(tg.last_view()) and [c.chat_id for c in tg.calls if isinstance(c, CopyMessage)] == [ADMIN]
+    await feed(make.press(ADMIN, "a:new:cast"), make.press(ADMIN, "a:m:ads"), make.text(ADMIN, "مش رسالة للناس"))  # cancelled
+    assert await db.pool.fetchval("SELECT count(*) FROM broadcasts") == 1 and "لوحة الأدمن" in tg.last_view().text
+    before = len(tg.sent(1))
+    await feed(make.press(1, "a:home"), make.press(1, "a:new:cast"), make.text(1, "رسالة للكل"))  # not an admin
+    assert await db.pool.fetchval("SELECT count(*) FROM broadcasts") == 1
+    assert not any("لوحة الأدمن" in x for x in tg.sent(1)[before:])
+
+
+async def test_no_dead_end_in_the_admin_panel(feed, make, post, db, tg, monkeypatch):
+    async def fine(bot, settings):
+        return [(True, "تمام")]
+    monkeypatch.setattr("jobsbot.admin.run_checks", fine)
+    await subscribe(feed, make, 1, R)
+    await db.seed_links(GROUPS)
+    await post("شغل كويس جدا\nhr@acme.com")
+    await db.send_topup(await db.open_topup(1, "wallet", 99), "01012345678")
+    await db.pool.execute("""INSERT INTO cv_orders (user_id, price, data) VALUES (1, 99, '{"lang": "ar", "name": "منى", "phone": "01012345678"}')""")
+    await feed(make.text(ADMIN, "/start"))
+    top = pressed(tg.last_view())
+    assert {"a:t:next", "a:o", "a:review"} <= set(top) and len(tg.last_view().reply_markup.inline_keyboard) == 7
+    seen, queue = set(), list(top)
+    shape = lambda d: re.sub(r"\d+$|(?<=r:dom:1:).*|(?<=r:set:1:).*|(?<=r:sec:1:).*", "", d)  # one of each kind
+    while queue:
+        data = queue.pop(0)
+        if shape(data) in seen:
+            continue
+        seen.add(shape(data))
+        n = len(tg.calls)
+        await feed(make.press(ADMIN, data))
+        views = [c for c in tg.calls[n:] if getattr(c, "reply_markup", None) and getattr(c, "chat_id", 0) == ADMIN]
+        for view in views:
+            found = pressed(view)
+            queue += [d for d in found if d.startswith(("a:", "r:", "b:"))]  # not those of a preview
+        if views and data != "a:sample" and not data.startswith("a:cv"):
+            assert any(d.startswith(("a:", "r:", "b:")) for d in found), data
+            leads = {"a:home", "a:pay", "a:cv"} | {f"a:m:{s}" for s in ("jobs", "users", "ads")}
+            assert leads & set(found) or any(x in str(found) for x in ("رجوع", "لا", "إلغاء", "رفض")), (data, found)
+    assert {"a:check", "a:growth", "a:invite", "a:cv", "a:pay", "a:stats", "a:new:link"} <= seen
 
 
 async def test_send_all_jobs_of_the_summary(feed, make, post, db, sender, tg):

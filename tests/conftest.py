@@ -98,6 +98,7 @@ async def db():
     await con.execute(f"CREATE SCHEMA {schema}")
     database = await Database.connect(DSN, server_settings={"search_path": schema})
     await database.migrate()
+    await database.set_admins({ADMIN})
     yield database
     await database.close()
     await con.execute(f"DROP SCHEMA {schema} CASCADE")

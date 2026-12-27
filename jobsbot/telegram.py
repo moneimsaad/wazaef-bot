@@ -69,9 +69,9 @@ async def set_buttons(query: CallbackQuery, markup: InlineKeyboardMarkup) -> Non
             log.info("buttons not changed: %s", e)
 
 
-async def tell_admins(bot: Bot, settings: Settings, text: str) -> None:
+async def tell_admins(bot: Bot, settings: Settings, text: str, markup: InlineKeyboardMarkup | None = None) -> None:
     for admin_id in settings.admin_ids:
         try:
-            await bot.send_message(admin_id, text)
+            await bot.send_message(admin_id, text, reply_markup=markup)
         except Exception as e:
             log.warning("could not message admin %s: %s", admin_id, e)

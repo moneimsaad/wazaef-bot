@@ -20,7 +20,7 @@ from aiogram.types import (
 from . import cv
 from . import screens as ui
 from . import setup
-from .admin import build_admin_router
+from .admin import build_admin_home, build_admin_router
 from .config import Settings
 from .cvmake import build_cv_router, intro
 from .db import Database
@@ -122,6 +122,7 @@ def build_router() -> Router:
     router.include_router(build_admin_router())
     router.include_router(build_wallet_router())
     router.include_router(build_cv_router())
+    router.include_router(build_admin_home())  # after the ones that wait for an answer
     user = Router()
     user.message.filter(F.chat.type == "private")
     user.message.outer_middleware(remove_old_keyboard)
@@ -142,7 +143,7 @@ def build_router() -> Router:
         if source and not shared:
             source = await db.link_code(source)
         await db.register(uid, source)
-        if source:
+        if source and uid not in db.admins:
             await db.count_start(source)
         if shared:
             # Opening a friend's link must not restart jobs the user paused.
@@ -224,7 +225,7 @@ def build_router() -> Router:
     @user.message(F.text == ui.SETTINGS)
     async def settings_menu(message: Message, db: Database, settings: Settings):
         uid = message.from_user.id
-        await reply(message, await ui.settings_screen(uid, db, uid in settings.admin_ids))
+        await reply(message, await ui.settings_screen(uid, db))
 
     @user.message(Command("channel"))
     async def channel(message: Message, settings: Settings):
@@ -401,7 +402,8 @@ def build_router() -> Router:
             await ack(query, note, alert=True)
             await set_buttons(query, job_buttons(job, username, job["saved"], job["applied"]))
             if held:
-                await tell_admins(bot, settings, "🚩 إعلان اتوقف بسبب بلاغات المشتركين، ومحتاج قرارك: /review")
+                await tell_admins(bot, settings, "🚩 إعلان اتوقف بسبب بلاغات المشتركين، ومحتاج قرارك: /review",
+                                  ui.keyboard([ui.button("🔎 راجعه", "a:review", ui.GREEN)]))
         else:
             await ack(query)
             await set_buttons(query, job_buttons(job, username, job["saved"], job["applied"]))
@@ -471,7 +473,7 @@ def build_router() -> Router:
                 await db.deactivate(uid)
                 note = "⏸ الوظايف اتوقفت"
             view = await (ui.alerts_screen(uid, db) if setup.in_step(step, action)
-                          else ui.settings_screen(uid, db, uid in settings.admin_ids))
+                          else ui.settings_screen(uid, db))
         elif action == "del":
             view = ui.delete_screen()
         elif action == "help":

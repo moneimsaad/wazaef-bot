@@ -128,7 +128,7 @@ def work_names(user) -> str:
 
 
 def experience_name(user) -> str:
-    return EXPERIENCE.get(user["experience"], "")
+    return "، ".join(name for years, name in EXPERIENCE.items() if years in user["experience"])
 
 
 def summary(topics: set[str], taxonomy: Taxonomy, limit: int = 12) -> str:
@@ -277,7 +277,7 @@ async def work_screen(user_id: int, db: Database) -> View:
 
 async def filter_effect(user, db: Database) -> str:
     """What the experience and work choices leave, so nobody hides everything without knowing."""
-    if user["experience"] is None and not user["work"]:
+    if not user["experience"] and not user["work"]:
         return ""
     passing, total = await db.work_effect(user["id"])
     if not total:
@@ -289,14 +289,15 @@ async def experience_screen(user_id: int, db: Database) -> View:
     user = await db.user(user_id)
 
     def option(value: int | None, name: str) -> Button:
-        on = user["experience"] == value
+        on = not user["experience"] if value is None else value in user["experience"]
         return button(("✅ " if on else "⬜ ") + name, f"exp:{'any' if value is None else value}", GREEN if on else None)
 
     return (
-        "<b>📈 سنين الخبرة</b>\nعندك خبرة قد إيه؟\n\n"
-        "<i>بنخبي الوظايف اللي طالبة خبرة أكتر من اللي عندك. الإعلان اللي مش كاتب الخبرة بيوصلك عادي.</i>"
+        "<b>📈 سنين الخبرة</b>\nاختار كل اللي يناسبك، ينفع أكتر من واحد.\n\n"
+        "<i>هتوصلك الوظايف اللي طالبة السنين اللي اخترتها بس. لو ينفعك شغل من غير خبرة، علّم على «معنديش خبرة» كمان. "
+        "والإعلان اللي مش كاتب عدد السنين بيوصلك عادي.</i>"
         + await filter_effect(user, db),
-        keyboard(*grid([option(v, n) for v, n in EXPERIENCE.items()]), [option(None, "مش عايز أحدد")],
+        keyboard(*grid([option(v, n) for v, n in EXPERIENCE.items()]), [option(None, "كل الخبرات")],
                  [button("🏠 الرئيسية", "home")]),
     )
 

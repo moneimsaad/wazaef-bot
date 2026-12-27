@@ -472,7 +472,7 @@ def build_router() -> Router:
             view = await ui.work_screen(uid, db)
         elif action == "exp":
             if arg == "any" or arg in map(str, ui.EXPERIENCE):
-                await db.set_experience(uid, None if arg == "any" else int(arg))
+                await db.toggle_experience(uid, None if arg == "any" else int(arg))
             view = await ui.experience_screen(uid, db)
         elif action in ("set", "gen", "quiet", "stop"):
             if action == "gen":
@@ -495,10 +495,7 @@ def build_router() -> Router:
             view = await ui.home(uid, query.from_user.first_name, db, taxonomy)
 
         if setup.in_step(step, action):
-            if action == "exp" and arg:  # one answer is enough: go straight on
-                view, note = await setup.move(uid, setup.REVIEW if step > setup.EDITING else step + 1, db, taxonomy)
-            else:
-                view = setup.wrap(view, step, bool(await db.topics(uid)))
+            view = setup.wrap(view, step, bool(await db.topics(uid)))
         await ack(query, note)
         await show(query, bot, *view)
 

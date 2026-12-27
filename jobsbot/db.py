@@ -25,8 +25,12 @@ MATCH = """(starts_with(jt.topic || '.', ut.topic || '.')
 # Does the place of job j suit user u? Unknown places are sent rather than lost.
 PLACE = "(u.places = '{}' OR j.places = '{}' OR 'remote' = ANY(j.places) OR u.places && j.places)"
 # Does job j suit what user u said about experience and working time? An ad that says
-# nothing passes, unless the user wants only ads that state it.
-WORK = """(COALESCE(j.min_years, 0) <= COALESCE(u.experience, 99)
+# nothing passes, unless the user wants only ads that state it. An ad that needs experience without
+# saying how much suits everyone but those who chose "none" alone.
+WORK = """((u.experience = '{}'
+            OR CASE WHEN j.min_years IS NULL THEN NOT 'exp' = ANY(j.traits) OR u.experience <> '{0}'
+                    ELSE (CASE WHEN j.min_years = 0 THEN 0 WHEN j.min_years <= 2 THEN 2
+                               WHEN j.min_years <= 5 THEN 5 ELSE 99 END) = ANY(u.experience) END)
            AND (u.work = '{}' OR u.work && j.traits OR NOT u.work_strict AND NOT 'full' = ANY(j.traits)))"""
 # Nothing interrupts a new user during the guided setup. Whoever leaves it halfway is served after an hour.
 SETTLED = "(u.setup IS NULL OR u.setup < 0 OR u.created_at < now() - interval '1 hour')"
@@ -727,8 +731,12 @@ class Database:
         )
         return row["passing"], row["total"]
 
-    async def set_experience(self, user_id: int, years: int | None) -> None:
-        await self.pool.execute("UPDATE users SET experience = $2 WHERE id = $1", user_id, years)
+    async def toggle_experience(self, user_id: int, years: int | None) -> None:
+        """years: one of traits.EXPERIENCE, or None to clear the choice."""
+        await self.pool.execute(
+            """UPDATE users SET experience = CASE WHEN $2::smallint IS NULL THEN '{}'
+                   WHEN $2 = ANY(experience) THEN array_remove(experience, $2) ELSE experience || $2 END
+               WHERE id = $1""", user_id, years)
 
     async def set_setup(self, user_id: int, state: int | None) -> None:
         await self.pool.execute("UPDATE users SET setup = $2 WHERE id = $1", user_id, state)

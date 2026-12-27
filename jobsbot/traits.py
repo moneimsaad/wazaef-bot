@@ -8,7 +8,7 @@ LABELS = {"full": "فول تايم", "part": "بارت تايم", "student": "ي
           "no_exp": "بدون خبرة", "exp": "محتاجة خبرة"}
 WORK = {"part": "بارت تايم", REMOTE: "من البيت", "student": "يناسب الطلبة"}  # what a user can ask for
 
-# The most years a job may ask for -> how the user says it.
+# The most years a job of this choice asks for (above the choice before it) -> how the user says it.
 EXPERIENCE = {0: "معنديش خبرة", 2: "سنة لسنتين", 5: "3 لـ 5 سنين", 99: "أكتر من 5 سنين"}
 
 # All on normalised text: ة is ه, أ is ا, ئ is ي.
@@ -46,7 +46,7 @@ _YEARS_BEFORE = re.compile(rf"(?<!\d){_COUNT}\s+(?:of\s+)?(?:ال)?(?:خبره|e
 
 
 def find_years(text: str) -> int | None:
-    """The fewest years of experience an ad asks for: 0 when none, 1 when it gives no number, None when silent."""
+    """The fewest years of experience an ad asks for: 0 when none, None when silent or without a number."""
     traits = find_traits(text)
     if "no_exp" in traits:
         return 0
@@ -59,7 +59,7 @@ def find_years(text: str) -> int | None:
         int(m["n"]) if m["n"] else 2 if m["two"] else 1
         for regex in (_YEARS_AFTER, _YEARS_BEFORE) for m in regex.finditer(text)
     ]
-    return min((n for n in found if n <= 15), default=1)  # more than that is an age
+    return min((n for n in found if n <= 15), default=None)  # more than that is an age
 
 
 def find_traits(text: str) -> list[str]:

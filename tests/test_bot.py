@@ -670,7 +670,12 @@ async def test_guided_setup_from_start_to_finish(feed, make, post, db, sender, t
     assert "الخطوة 2 من 5" in (await press("setup:to:2")).text
     assert "✅ القاهرة" in labels(await press("pl:cairo"))
     assert "الخطوة 3 من 5" in (await press("setup:to:3")).text
-    assert "الخطوة 4 من 5" in (await press("exp:2")).text  # one answer moves on
+    view = await press("exp:2")
+    assert "الخطوة 3 من 5" in view.text  # more than one may be chosen
+    view = await press("exp:5")
+    assert {"✅ سنة لسنتين", "✅ 3 لـ 5 سنين"} <= set(pressed(view).values())
+    await press("exp:5")
+    assert "الخطوة 4 من 5" in (await press("setup:to:4")).text
     assert "✅ بارت تايم" in labels(await press("work:part"))
     assert "الخطوة 5 من 5" in (await press("setup:to:5")).text
     assert "✅ ساعات الهدوء" in labels(await press("quiet"))
@@ -679,7 +684,8 @@ async def test_guided_setup_from_start_to_finish(feed, make, post, db, sender, t
         assert part in view.text
     view = await press("setup:edit:3")
     assert "تعديل" in view.text and "setup:to:6" in pressed(view)
-    assert "معنديش خبرة" in (await press("exp:0")).text  # back at the review
+    await press("exp:0")
+    assert "معنديش خبرة، سنة لسنتين" in (await press("setup:to:6")).text  # back at the review
     await press("setup:edit:1")
     await press("d:f58")
     await press("setup:to:6")
@@ -722,25 +728,38 @@ async def test_setup_left_halfway(feed, make, post, db, sender, tg):
 
 async def test_work_filter(feed, make, post, db, sender, tg):
     choices = {1: [], 2: ["exp:0"], 3: ["work:part"], 4: ["work:part", "work:strict"], 5: ["work:remote", "work:strict"],
-               6: ["exp:2"]}
+               6: ["exp:2"], 7: ["exp:2", "exp:5"], 8: ["exp:99"], 9: ["exp:0", "exp:2", "exp:any"]}
     for user, keys in choices.items():
         await subscribe(feed, make, user, R)
         await feed(*(make.press(user, k) for k in keys))
-    ads = ["خبرة سنتين", "خبرة 3 سنين", "بدون خبرة", "فول تايم", "بارت تايم", "شغل من البيت", "براتب مجزي"]
+    ads = ["خبرة سنتين", "خبرة 3 سنين", "خبرة 7 سنين", "محتاج خبرة", "بدون خبرة", "فول تايم", "بارت تايم", "شغل من البيت", "براتب مجزي"]
     for ad in ads:
         await post(f"مطلوب React Developer\n{ad}\nhr@a.com")
     await drain(db, sender)
     got = {u: {ad for ad in ads if any(f"\n{ad}\n" in t for t in jobs(tg, u))} for u in choices}
     everything = set(ads)
-    assert got == {1: everything, 2: everything - {"خبرة سنتين", "خبرة 3 سنين"}, 3: everything - {"فول تايم"},
-                   4: {"بارت تايم"}, 5: {"شغل من البيت"}, 6: everything - {"خبرة 3 سنين"}}
+    assert got == {1: everything, 2: everything - {"خبرة سنتين", "خبرة 3 سنين", "خبرة 7 سنين", "محتاج خبرة"}, 3: everything - {"فول تايم"},
+                   4: {"بارت تايم"}, 5: {"شغل من البيت"}, 6: everything - {"خبرة 3 سنين", "خبرة 7 سنين", "بدون خبرة"},
+                   7: everything - {"خبرة 7 سنين", "بدون خبرة"}, 8: everything - {"خبرة سنتين", "خبرة 3 سنين", "بدون خبرة"},
+                   9: everything}
     await feed(make.text(4, "/work"))
-    assert "<b>1</b> من 7" in tg.last_view().text and pressed(tg.last_view())["work:strict"].startswith("✅")
+    assert "<b>1</b> من 9" in tg.last_view().text and pressed(tg.last_view())["work:strict"].startswith("✅")
     await feed(make.press(4, "latest"))
     await drain(db, sender)
     assert len(jobs(tg, 4)) == 1  # "latest" respects it too
     await feed(make.press(4, "work:part"), make.press(4, "work:strict"), make.press(4, "work:junk"))
     assert (await db.user(4))["work"] == [] and "strict" not in str(pressed(tg.last_view()))
+
+
+async def test_experience_choices_from_before(db):
+    """One upper limit became the choices up to it, so nobody loses jobs in the update."""
+    await db.pool.execute("ALTER TABLE users ALTER COLUMN experience DROP DEFAULT, ALTER COLUMN experience DROP NOT NULL")
+    await db.pool.execute("ALTER TABLE users ALTER COLUMN experience TYPE smallint USING NULL")
+    for user, years in enumerate((None, 0, 2, 5, 99), 1):
+        await db.pool.execute("INSERT INTO users (id, experience) VALUES ($1, $2)", user, years)
+    await db.pool.execute((Path(database.__file__).parent / "migrations/022_experience_choices.sql").read_text())
+    got = [r["experience"] for r in await db.pool.fetch("SELECT experience FROM users ORDER BY id")]
+    assert got == [[], [0], [0, 2], [0, 2, 5], [0, 2, 5, 99]]
 
 
 async def received(feed, make, post, db, sender, *users, ad=REACT.format(1)):
